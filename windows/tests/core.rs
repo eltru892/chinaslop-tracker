@@ -603,3 +603,39 @@ fn public_version_artwork_configuration() {
         );
     }
 }
+
+#[test]
+fn history_date_pages_keep_all_games_together_and_filter_accounts() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = History::open(&directory.path().join("history.sqlite")).unwrap();
+    let first = genshin();
+    for day in 0..3 {
+        let mut snapshots = Vec::new();
+        for game in GAMES {
+            let mut s = first.clone();
+            s.game = game.into();
+            s.observed_at += Duration::days(day);
+            snapshots.push(s);
+        }
+        store.save(&snapshots).unwrap();
+    }
+    let (newest, count) = store.read_periods("", false, 0, 1).unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(newest.len(), 4);
+    assert!(newest.iter().all(|row| row.0 == newest[0].0));
+    let (older, _) = store.read_periods("", false, 1, 1).unwrap();
+    assert_eq!(older.len(), 4);
+    assert!(older[0].0 < newest[0].0);
+    let (filtered, count) = store.read_periods(&first.identity(), false, 0, 10).unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(filtered.len(), 3);
+    assert!(
+        filtered
+            .iter()
+            .all(|(_, s)| s.identity() == first.identity())
+    );
+    let (weekly, count) = store.read_periods("", true, 0, 3).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(weekly.len(), 4);
+    assert!(store.read_periods("", false, 3, 1).unwrap().0.is_empty());
+}

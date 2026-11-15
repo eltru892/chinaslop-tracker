@@ -1,4 +1,4 @@
-use super::*;
+use super::{widgets::*, *};
 impl TrackerApp {
     pub(super) fn appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Appearance");
@@ -32,41 +32,108 @@ impl TrackerApp {
                 self.load_background(ctx);
             }
         });
+        let mut dim_percent = (self.settings.background_dim as f32 / 2.55).round() as u8;
+        if ui
+            .add(
+                egui::Slider::new(&mut dim_percent, 0..=90)
+                    .suffix("%")
+                    .text("Background dimming"),
+            )
+            .changed()
+        {
+            self.settings.background_dim = (dim_percent as f32 * 2.55).round() as u8;
+            self.save();
+        }
+        ui.add_space(16.0);
         ui.label("Find an operator");
-        ui.add(egui::TextEdit::singleline(&mut self.art_search).hint_text("Search backgrounds"));
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.art_search)
+                .hint_text("Search backgrounds")
+                .margin(egui::Margin::symmetric(10, 9))
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(8.0);
         let mut chosen = None;
+        let query = self.art_search.to_lowercase();
+        let matches: Vec<_> = self
+            .artwork
+            .iter()
+            .filter(|item| {
+                item["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .collect();
+        let column_count = ((ui.available_width() / 150.0) as usize).max(1);
         egui::ScrollArea::vertical()
             .id_salt("background-picker")
-            .max_height(260.0)
+            .max_height(300.0)
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for item in &self.artwork {
-                        let name = item["name"].as_str().unwrap_or("");
-                        if !name
-                            .to_lowercase()
-                            .contains(&self.art_search.to_lowercase())
-                        {
-                            continue;
+                for row in matches.chunks(column_count) {
+                    ui.horizontal(|ui| {
+                        for item in row {
+                            let name = item["name"].as_str().unwrap_or("");
+                            let file = item["image"].as_str().unwrap_or("");
+                            // The gallery uses bundled thumbnails; only the selected wallpaper is decoded in full.
+                            let thumbnail = assets().join(file.replace(".webp", "-thumb.webp"));
+                            let path = if thumbnail.exists() {
+                                thumbnail
+                            } else {
+                                assets().join(file)
+                            };
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(140.0, 112.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    if let Ok(url) = reqwest::Url::from_file_path(path) {
+                                        let uri = url.to_string();
+                                        let uv = match ctx
+                                            .try_load_image(&uri, egui::load::SizeHint::default())
+                                        {
+                                            Ok(egui::load::ImagePoll::Ready { image }) => cover_uv(
+                                                Vec2::new(
+                                                    image.size[0] as f32,
+                                                    image.size[1] as f32,
+                                                ),
+                                                Vec2::new(140.0, 80.0),
+                                            ),
+                                            _ => egui::Rect::from_min_max(
+                                                egui::Pos2::ZERO,
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Image::from_uri(uri)
+                                                    .uv(uv)
+                                                    .maintain_aspect_ratio(false)
+                                                    .fit_to_exact_size(Vec2::new(140.0, 80.0))
+                                                    .corner_radius(8)
+                                                    .sense(egui::Sense::click()),
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen = Some(format!("asset:{file}"));
+                                        }
+                                    }
+                                    ui.label(RichText::new(name).size(13.0).color(
+                                        if self.settings.background == format!("asset:{file}") {
+                                            self.accent
+                                        } else {
+                                            MUTED
+                                        },
+                                    ));
+                                },
+                            );
                         }
-                        let file = item["image"].as_str().unwrap_or("");
-                        let path = assets().join(file);
-                        ui.vertical(|ui| {
-                            ui.set_width(135.0);
-                            if let Ok(url) = reqwest::Url::from_file_path(&path)
-                                && ui
-                                    .add(
-                                        egui::Image::from_uri(url.to_string())
-                                            .fit_to_exact_size(Vec2::new(135.0, 80.0))
-                                            .sense(egui::Sense::click()),
-                                    )
-                                    .clicked()
-                            {
-                                chosen = Some(format!("asset:{file}"));
-                            }
-                            ui.label(name);
-                        });
-                    }
-                });
+                    });
+                }
+                if matches.is_empty() {
+                    ui.label("No operators match your search.");
+                }
             });
         if let Some(path) = chosen {
             self.settings.background = path;
@@ -119,9 +186,47 @@ impl TrackerApp {
             }
         }
         let mut visuals = egui::Visuals::dark();
+        visuals.override_text_color = Some(TEXT);
+        visuals.panel_fill = Color32::from_rgb(
+            self.accent.r() / 18 + 14,
+            self.accent.g() / 18 + 18,
+            self.accent.b() / 18 + 25,
+        );
+        visuals.window_fill = visuals.panel_fill;
+        visuals.extreme_bg_color = Color32::from_rgb(
+            self.accent.r() / 26 + 6,
+            self.accent.g() / 26 + 10,
+            self.accent.b() / 26 + 18,
+        );
+        visuals.widgets.inactive.bg_fill = visuals.panel_fill;
+        visuals.widgets.inactive.weak_bg_fill = visuals.panel_fill;
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0_f32, self.accent.gamma_multiply(0.25));
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.noninteractive,
+        ] {
+            widget.corner_radius = egui::CornerRadius::same(9);
+        }
         visuals.selection.bg_fill = self.accent.gamma_multiply(0.45);
         visuals.widgets.active.bg_fill = self.accent.gamma_multiply(0.35);
         visuals.widgets.hovered.bg_fill = self.accent.gamma_multiply(0.25);
         ctx.set_visuals(visuals);
+        ctx.style_mut(|style| {
+            style.spacing.button_padding = Vec2::new(14.0, 10.0);
+            style.spacing.interact_size.y = 36.0;
+            style.spacing.combo_height = 280.0;
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(25.0));
+        });
     }
 }

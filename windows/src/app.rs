@@ -3,6 +3,8 @@ mod dashboard;
 mod events;
 mod history;
 mod settings;
+mod shell;
+mod widgets;
 use chinaslop_tracker_windows::{
     check_in::{self, CheckResult},
     events::{self as event_feed, Calendar},
@@ -42,6 +44,10 @@ pub struct TrackerApp {
     locked_error: String,
     demo: bool,
     page: Page,
+    previous_page: Page,
+    settings_tab: usize,
+    custom_interval: bool,
+    show_tokens: bool,
     snapshots: Vec<Snapshot>,
     checks: Vec<CheckResult>,
     status: String,
@@ -81,9 +87,13 @@ pub struct TrackerApp {
 }
 impl TrackerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let mut style = (*cc.egui_ctx.style()).clone();
+        Self::with_context(&cc.egui_ctx, std::env::args().any(|arg| arg == "--demo"))
+    }
+
+    fn with_context(ctx: &egui::Context, demo: bool) -> Self {
+        egui_extras::install_image_loaders(ctx);
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut style = (*ctx.style()).clone();
         style
             .text_styles
             .insert(egui::TextStyle::Body, egui::FontId::proportional(17.0));
@@ -94,8 +104,7 @@ impl TrackerApp {
             .text_styles
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(28.0));
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        cc.egui_ctx.set_style(style);
-        let demo = std::env::args().any(|a| a == "--demo");
+        ctx.set_style(style);
         let (tx, rx) = mpsc::channel();
         let mut settings = Settings::default();
         let mut vault = None;
@@ -133,6 +142,18 @@ impl TrackerApp {
                 .map(|a| a.id.clone())
                 .unwrap_or_default();
         }
+        if demo {
+            settings.accounts = ["Lumine", "Stelle", "Endministrator"]
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Account {
+                    id: format!("sample-{i}"),
+                    name: (*name).into(),
+                    ..Account::default()
+                })
+                .collect();
+            settings.active_id = "sample-0".into();
+        }
         let provider = Provider::new();
         let status = provider
             .as_ref()
@@ -148,13 +169,17 @@ impl TrackerApp {
             locked_error,
             demo,
             page: if demo { Page::Daily } else { Page::Settings },
+            previous_page: Page::Daily,
+            settings_tab: 0,
+            custom_interval: false,
+            show_tokens: true,
             snapshots: if demo { sample_snapshots() } else { vec![] },
             checks: vec![],
             status,
             busy: false,
             tx,
             rx,
-            next_refresh: Instant::now(),
+            next_refresh: Instant::now() + StdDuration::from_secs(1800),
             next_check: Instant::now(),
             next_events: Instant::now(),
             credential_id: String::new(),
@@ -199,10 +224,37 @@ impl TrackerApp {
             .filter(|region| servers(&app.event_game).contains(&region.as_str()))
             .cloned()
             .unwrap_or_default();
-        app.load_background(&cc.egui_ctx);
+        app.load_background(ctx);
         if app.settings.active().is_some() && !demo {
             app.page = Page::Daily;
-            app.refresh(&cc.egui_ctx);
+            app.refresh(ctx);
+        }
+        // Preview routes are only honored in demo mode: no credentials or real history are loaded.
+        if demo {
+            for snapshot in &mut app.snapshots {
+                snapshot.nickname = "Lumine".into();
+            }
+        }
+        if demo
+            && let Some(route) =
+                std::env::args().find_map(|arg| arg.strip_prefix("--demo-page=").map(str::to_owned))
+        {
+            app.page = match route.as_str() {
+                "weekly" => Page::Weekly,
+                "events" => Page::Events,
+                "history" => Page::History,
+                "settings" | "appearance" => Page::Settings,
+                _ => Page::Daily,
+            };
+            if route == "appearance" {
+                app.settings_tab = 1;
+            }
+            if app.page == Page::History {
+                app.reload_history();
+            }
+            if app.page == Page::Events {
+                app.load_events(ctx);
+            }
         }
         app
     }
@@ -243,6 +295,11 @@ impl TrackerApp {
             + StdDuration::from_secs(self.settings.refresh_minutes.clamp(1, 1440) as u64 * 60);
         if self.demo {
             self.snapshots = sample_snapshots();
+            if let Some(account) = self.settings.active() {
+                for snapshot in &mut self.snapshots {
+                    snapshot.nickname.clone_from(&account.name);
+                }
+            }
             self.status = "Sample data refreshed".into();
             return;
         }
@@ -293,14 +350,28 @@ impl TrackerApp {
         }
         self.next_events = Instant::now() + StdDuration::from_secs(900);
         if self.demo {
-            self.events = vec![Event {
-                name: "Sample limited event".into(),
-                category: "Event".into(),
+            self.events = [
+                ("Sample limited event", "Event", 2),
+                ("Sample character banner", "Banner", 6),
+                ("Sample weapon banner", "Banner", 6),
+                ("Sample combat challenge", "Challenge", 9),
+                ("Sample login rewards", "Event", 13),
+            ]
+            .into_iter()
+            .map(|(name, category, days)| Event {
+                name: name.into(),
+                category: category.into(),
                 start: Utc::now() - Duration::days(3),
-                end: Utc::now() + Duration::days(5),
-                image: String::new(),
+                end: Utc::now() + Duration::days(days),
+                image: reqwest::Url::from_file_path(
+                    assets().join(format!("{}-logo.png", self.event_game)),
+                )
+                .map(|u| u.to_string())
+                .unwrap_or_default(),
                 source: String::new(),
-            }];
+            })
+            .collect();
+            self.event_resolved_region = servers(&self.event_game)[0].into();
             self.event_note = "Sample schedule".into();
             return;
         }
@@ -461,8 +532,36 @@ impl TrackerApp {
         self.delete_confirmation = false;
     }
     fn reload_history(&mut self) {
+        if self.demo {
+            let weekly = self.history_weekly;
+            let account_filter = self.history_account.clone();
+            let days = if weekly { 7 } else { 1 };
+            self.history_total = 24;
+            self.history_accounts = sample_snapshots()
+                .iter()
+                .map(|s| {
+                    (
+                        s.identity(),
+                        format!("{} · {}", s.nickname, game_name(&s.game)),
+                    )
+                })
+                .collect();
+            self.history_rows = (self.history_page * self.history_size
+                ..((self.history_page + 1) * self.history_size).min(24))
+                .flat_map(|index| {
+                    sample_snapshots()
+                        .into_iter()
+                        .filter(|s| account_filter.is_empty() || s.identity() == account_filter)
+                        .map(move |mut s| {
+                            s.observed_at -= Duration::days(index as i64 * days);
+                            (period(&s, weekly), s)
+                        })
+                })
+                .collect();
+            return;
+        }
         if let Some(history) = &self.history {
-            match history.read(
+            match history.read_periods(
                 &self.history_account,
                 self.history_weekly,
                 self.history_page,
@@ -503,119 +602,7 @@ impl eframe::App for TrackerApp {
         if self.busy || self.event_loading {
             ctx.request_repaint_after(StdDuration::from_millis(250));
         }
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(
-                        self.accent.r() / 12 + 8,
-                        self.accent.g() / 12 + 8,
-                        self.accent.b() / 12 + 14,
-                    ))
-                    .inner_margin(24),
-            )
-            .show(ctx, |ui| {
-                if let Some(texture) = &self.background {
-                    let rect = ui.max_rect();
-                    let image = texture.size_vec2();
-                    let scale = (rect.width() / image.x).max(rect.height() / image.y);
-                    let visible = rect.size() / (image * scale);
-                    let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-                    ui.painter()
-                        .image(texture.id(), rect, uv, Color32::from_white_alpha(75));
-                }
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Image::from_bytes(
-                            "bytes://logo",
-                            include_bytes!("../assets/logo.png"),
-                        )
-                        .fit_to_exact_size(Vec2::splat(60.0)),
-                    );
-                    ui.heading("Chinaslop Tracker");
-                    if self.demo {
-                        ui.colored_label(Color32::GOLD, "SAMPLE DATA");
-                    }
-                });
-                if !self.locked_error.is_empty() {
-                    ui.colored_label(Color32::LIGHT_RED, &self.locked_error);
-                }
-                ui.add_enabled_ui(!self.busy && self.locked_error.is_empty(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut selected = self.settings.active_id.clone();
-                        egui::ComboBox::from_id_salt("active-account")
-                            .width(240.0)
-                            .selected_text(
-                                self.settings.active().map(|a| a.name.as_str()).unwrap_or(
-                                    if self.demo {
-                                        "Sample account"
-                                    } else {
-                                        "No saved accounts"
-                                    },
-                                ),
-                            )
-                            .show_ui(ui, |ui| {
-                                for a in &self.settings.accounts {
-                                    ui.selectable_value(&mut selected, a.id.clone(), &a.name);
-                                }
-                            });
-                        if selected != self.settings.active_id {
-                            self.change_account(selected, ctx);
-                        }
-                        if ui.button("Refresh").clicked() {
-                            self.refresh(ctx);
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.demo && self.settings.active().is_some(),
-                                egui::Button::new("Check in"),
-                            )
-                            .clicked()
-                        {
-                            self.check_in(ctx);
-                        }
-                    });
-                });
-                ui.label(&self.status);
-                if !self.demo && self.settings.active().is_some() {
-                    ui.small(format!(
-                        "Next refresh in {}m",
-                        self.next_refresh
-                            .saturating_duration_since(Instant::now())
-                            .as_secs()
-                            .div_ceil(60)
-                    ));
-                }
-                let before = self.page;
-                ui.horizontal_wrapped(|ui| {
-                    for (page, name) in [
-                        (Page::Daily, "Daily"),
-                        (Page::Weekly, "Weekly"),
-                        (Page::History, "History"),
-                        (Page::Events, "Events"),
-                        (Page::Settings, "Settings"),
-                    ] {
-                        ui.selectable_value(&mut self.page, page, name);
-                    }
-                });
-                if before != self.page {
-                    if self.page == Page::History {
-                        self.reload_history();
-                    }
-                    if self.page == Page::Events && self.events.is_empty() && !self.event_loading {
-                        self.load_events(ctx);
-                    }
-                }
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("page-scroll")
-                    .show(ui, |ui| match self.page {
-                        Page::Daily => self.dashboard(ui, false),
-                        Page::Weekly => self.dashboard(ui, true),
-                        Page::History => self.history_page(ui),
-                        Page::Events => self.events_page(ui, ctx),
-                        Page::Settings => self.settings_page(ui, ctx),
-                    });
-            });
+        self.render_shell(ctx);
     }
 }
 fn assets() -> PathBuf {
@@ -633,19 +620,7 @@ fn open_link(url: &str) {
         let _ = webbrowser::open(url);
     }
 }
-fn show_meter(ui: &mut egui::Ui, meter: &Meter, color: Color32) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(&meter.label);
-        ui.label(RichText::new(meter.display()).size(21.0).strong());
-    });
-    if meter.maximum.is_some_and(|m| m > 0.0) {
-        ui.add(
-            egui::ProgressBar::new(meter.fraction())
-                .fill(color)
-                .desired_height(8.0),
-        );
-    }
-}
+
 fn game_image(game: &str) -> egui::Image<'static> {
     let (uri, bytes): (&str, &[u8]) = match game {
         "genshin" => (
@@ -703,8 +678,21 @@ fn sample_snapshots() -> Vec<Snapshot> {
                 current: Some([2.0, 500.0, 200.0, 100.0][i]),
                 maximum: Some([4.0, 500.0, 400.0, 100.0][i]),
             }];
+            if *g == "genshin" {
+                s.daily.push(Meter {
+                    label: "Extra reward".into(),
+                    current: Some(0.0),
+                    maximum: Some(1.0),
+                });
+            }
             s.weekly = vec![Meter {
-                label: "Weekly sample".into(),
+                label: [
+                    "Trounce Domain discounts",
+                    "Echo of War",
+                    "Notorious Hunt",
+                    "Weekly activity",
+                ][i]
+                    .into(),
                 current: Some(1.0),
                 maximum: Some(3.0),
             }];
@@ -713,3 +701,7 @@ fn sample_snapshots() -> Vec<Snapshot> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "app/preview_tests.rs"]
+mod preview_tests;

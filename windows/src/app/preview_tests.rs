@@ -1,0 +1,179 @@
+//! Exercise native layouts without a desktop session or access to saved accounts.
+use super::*;
+
+#[test]
+fn native_pages_render_at_wide_and_narrow_sizes() {
+    for width in [480.0, 900.0, 1440.0] {
+        for page in [
+            Page::Daily,
+            Page::Weekly,
+            Page::History,
+            Page::Events,
+            Page::Settings,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = TrackerApp::with_context(&ctx, true);
+            app.page = page;
+            app.reload_history();
+            app.load_events(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, 960.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.render_shell(ctx));
+            assert!(!output.shapes.is_empty());
+        }
+    }
+}
+
+/// Optional layout export for visual QA. Only synthetic data is rendered.
+#[test]
+#[ignore = "Writes native previews for visual review; set TRACKER_PREVIEW_DIR"]
+fn export_native_previews() {
+    let folder = std::env::var("TRACKER_PREVIEW_DIR").expect("Set a preview output folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, page, tab, width) in [
+        ("daily", Page::Daily, 0, 1440.0),
+        ("narrow", Page::Daily, 0, 480.0),
+        ("history", Page::History, 0, 1440.0),
+        ("events", Page::Events, 0, 1440.0),
+        ("settings", Page::Settings, 0, 1440.0),
+        ("appearance", Page::Settings, 1, 1440.0),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        app.page = page;
+        app.settings_tab = tab;
+        app.history_size = 3;
+        app.reload_history();
+        app.load_events(&ctx);
+        let mut textures = std::collections::HashMap::new();
+        for frame in 0..40 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(width, 1000.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ctx| app.render_shell(ctx),
+            );
+            for (id, delta) in output.textures_delta.set {
+                let egui::ImageData::Color(image) = delta.image;
+                if let Some([x, y]) = delta.pos {
+                    let atlas: &mut egui::ColorImage = textures.get_mut(&id).unwrap();
+                    for row in 0..image.size[1] {
+                        let start = (y + row) * atlas.size[0] + x;
+                        atlas.pixels[start..start + image.size[0]].copy_from_slice(
+                            &image.pixels[row * image.size[0]..(row + 1) * image.size[0]],
+                        );
+                    }
+                } else {
+                    textures.insert(id, (*image).clone());
+                }
+            }
+            if frame == 39 {
+                let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+                let rendered = rasterize(width as u32, 1000, &primitives, &textures);
+                rendered
+                    .save(std::path::Path::new(&folder).join(format!("{name}.png")))
+                    .unwrap();
+            }
+            std::thread::sleep(StdDuration::from_millis(40));
+        }
+    }
+}
+
+/// CPU preview of egui's actual tessellated output, for hosts without window-server access.
+/// This is test-only; the shipped app still renders with its native GPU backend.
+fn rasterize(
+    width: u32,
+    height: u32,
+    primitives: &[egui::ClippedPrimitive],
+    textures: &std::collections::HashMap<egui::TextureId, egui::ColorImage>,
+) -> image::RgbaImage {
+    let mut target = image::RgbaImage::from_pixel(width, height, image::Rgba([12, 16, 27, 255]));
+    for primitive in primitives {
+        let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else {
+            continue;
+        };
+        let Some(texture) = textures.get(&mesh.texture_id) else {
+            continue;
+        };
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let vertices = [
+                mesh.vertices[triangle[0] as usize],
+                mesh.vertices[triangle[1] as usize],
+                mesh.vertices[triangle[2] as usize],
+            ];
+            let [a, b, c] = vertices.map(|v| v.pos);
+            let bounds = egui::Rect::from_points(&[a, b, c])
+                .intersect(primitive.clip_rect)
+                .intersect(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width as f32, height as f32),
+                ));
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if area.abs() < 0.0001 {
+                continue;
+            }
+            for y in bounds.top().floor().max(0.0) as u32
+                ..bounds.bottom().ceil().min(height as f32) as u32
+            {
+                for x in bounds.left().floor().max(0.0) as u32
+                    ..bounds.right().ceil().min(width as f32) as u32
+                {
+                    let p = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    if !primitive.clip_rect.contains(p) {
+                        continue;
+                    }
+                    let v = ((p.x - a.x) * (c.y - a.y) - (p.y - a.y) * (c.x - a.x)) / area;
+                    let w = ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / area;
+                    let weights = [1.0 - v - w, v, w];
+                    if weights.iter().any(|w| *w < 0.0) {
+                        continue;
+                    }
+                    let uv = vertices
+                        .iter()
+                        .zip(weights)
+                        .fold(Vec2::ZERO, |sum, (vertex, weight)| {
+                            sum + vertex.uv.to_vec2() * weight
+                        });
+                    let tx = (uv.x * texture.size[0] as f32)
+                        .floor()
+                        .clamp(0.0, (texture.size[0] - 1) as f32)
+                        as usize;
+                    let ty = (uv.y * texture.size[1] as f32)
+                        .floor()
+                        .clamp(0.0, (texture.size[1] - 1) as f32)
+                        as usize;
+                    let pixel = texture.pixels[ty * texture.size[0] + tx].to_array();
+                    let mut source = [0.0; 4];
+                    for channel in 0..4 {
+                        source[channel] = vertices
+                            .iter()
+                            .zip(weights)
+                            .map(|(vertex, weight)| {
+                                vertex.color.to_array()[channel] as f32 * weight
+                            })
+                            .sum::<f32>()
+                            * pixel[channel] as f32
+                            / 255.0;
+                    }
+                    let destination = target.get_pixel_mut(x, y);
+                    for channel in 0..3 {
+                        destination[channel] = (source[channel]
+                            + destination[channel] as f32 * (1.0 - source[3] / 255.0))
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+    target
+}

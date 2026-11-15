@@ -176,6 +176,50 @@ impl History {
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| "History account read failed.".into())
     }
+    /// Paginate complete dates/weeks, so a page never splits the four games of one entry.
+    pub fn read_periods(
+        &self,
+        account: &str,
+        weekly: bool,
+        page: usize,
+        size: usize,
+    ) -> Result<(Vec<(String, Snapshot)>, usize)> {
+        let kind = if weekly { "weekly" } else { "daily" };
+        let size = size.clamp(1, 100);
+        let total = self.connection.query_row(
+            "SELECT COUNT(DISTINCT period) FROM history WHERE kind=?1 AND (?2='' OR account=?2)",
+            params![kind, account], |row| row.get(0),
+        ).map_err(|_| "History count failed.")?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "WITH selected AS (
+                SELECT DISTINCT period FROM history
+                WHERE kind=?1 AND (?2='' OR account=?2)
+                ORDER BY period DESC LIMIT ?3 OFFSET ?4
+            )
+            SELECT period,payload FROM history
+            WHERE kind=?1 AND (?2='' OR account=?2) AND period IN (SELECT period FROM selected)
+            ORDER BY period DESC,account",
+            )
+            .map_err(|_| "History query failed.")?;
+        let rows = statement
+            .query_map(
+                params![kind, account, size, page.saturating_mul(size)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|_| "History query failed.")?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (period, payload) = row.map_err(|_| "History read failed.")?;
+            result.push((
+                period,
+                serde_json::from_str(&payload).map_err(|_| "A history record is unreadable.")?,
+            ));
+        }
+        Ok((result, total))
+    }
+
     pub fn read(
         &self,
         account: &str,
