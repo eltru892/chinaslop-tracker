@@ -3,20 +3,49 @@ use super::{widgets::*, *};
 impl TrackerApp {
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.heading("Settings");
+            ui.label(
+                RichText::new("Settings")
+                    .size(21.0)
+                    .extra_letter_spacing(-0.63)
+                    .family(fonts::bold()),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Close").clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new("Close").color(self.accent)).frame(false))
+                    .clicked()
+                {
                     self.page = self.previous_page;
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            for (index, label) in ["Accounts", "Appearance", "Security"].iter().enumerate() {
-                ui.selectable_value(&mut self.settings_tab, index, *label);
-            }
-        });
-        ui.separator();
         ui.add_space(12.0);
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(25)))
+            .corner_radius(12)
+            .inner_margin(5)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(500.0));
+                let width = (ui.available_width() - 10.0) / 3.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for (index, label) in ["Accounts", "Appearance", "Security"].iter().enumerate()
+                    {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(width, 41.0),
+                            egui::Layout::top_down_justified(egui::Align::Center),
+                            |ui| {
+                                if tab_button(ui, label, self.settings_tab == index, self.accent)
+                                    .clicked()
+                                {
+                                    self.settings_tab = index;
+                                }
+                            },
+                        );
+                    }
+                });
+            });
+        ui.add_space(22.0);
         if !self.locked_error.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.locked_error);
             ui.label("Existing data has not been overwritten. Restore access to your OS credential store and restart.");
@@ -97,10 +126,12 @@ impl TrackerApp {
             ui.label("Add an account to connect HoYoLAB and SKPORT.");
         }
         ui.add_space(24.0);
-        ui.separator();
-        ui.label(RichText::new("Refresh and check-in").size(20.0).strong());
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Refresh interval");
+        fieldset(ui, "Automatic refresh", |ui| {
+            ui.label(
+                RichText::new("Refresh interval")
+                    .size(12.0)
+                    .family(fonts::semibold()),
+            );
             let presets = [5, 10, 30, 60, 120, 240, 480];
             let mut selected =
                 if self.custom_interval || !presets.contains(&self.settings.refresh_minutes) {
@@ -109,6 +140,7 @@ impl TrackerApp {
                     self.settings.refresh_minutes
                 };
             egui::ComboBox::from_id_salt("interval")
+                .width(ui.available_width().min(350.0))
                 .selected_text(if selected == 0 {
                     "Custom".into()
                 } else {
@@ -130,45 +162,95 @@ impl TrackerApp {
             } else {
                 self.settings.refresh_minutes = selected;
             }
+            ui.add_space(12.0);
+            ui.checkbox(
+                &mut self.settings.automatic_check_in,
+                "Automatically check in every day",
+            );
+            ui.label(
+                RichText::new("For the selected account while the tracker is running.")
+                    .size(13.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+            if ui.button("Save schedule").clicked() && self.save() {
+                self.next_refresh = Instant::now()
+                    + StdDuration::from_secs(
+                        self.settings.refresh_minutes.clamp(1, 1440) as u64 * 60,
+                    );
+                self.next_check = Instant::now();
+                self.status = "Schedule saved".into();
+            }
         });
-        ui.checkbox(
-            &mut self.settings.automatic_check_in,
-            "Automatically check in every day",
-        );
-        ui.label(
-            RichText::new("For the selected account while the tracker is running.")
-                .size(13.0)
-                .color(MUTED),
-        );
-        if ui.button("Save schedule").clicked() && self.save() {
-            self.next_refresh = Instant::now()
-                + StdDuration::from_secs(self.settings.refresh_minutes.clamp(1, 1440) as u64 * 60);
-            self.next_check = Instant::now();
-            self.status = "Schedule saved".into();
-        }
     }
 
     fn connection_panel(&mut self, ui: &mut egui::Ui, account: &Account, hoyo: bool) {
-        panel(self.accent, false).show(ui, |ui| {
+        fieldset(ui, if hoyo { "HoYoLAB" } else { "SKPORT" }, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.set_min_height(280.0);
-            ui.label(RichText::new(if hoyo { "HoYoLAB" } else { "SKPORT" }).size(22.0).strong());
-            ui.label(RichText::new(if hoyo { "Genshin Impact, Honkai: Star Rail & Zenless Zone Zero" } else { "Arknights: Endfield" }).size(13.0).color(MUTED));
+            ui.label(
+                RichText::new(if hoyo {
+                    "Genshin Impact, Honkai: Star Rail & Zenless Zone Zero"
+                } else {
+                    "Arknights: Endfield"
+                })
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+            );
             ui.add_space(12.0);
-            let connected = if hoyo { !account.hoyo_token.is_empty() } else { !account.skport_token.is_empty() };
-            if hoyo {
-                ui.label("HoYoLAB token value");
-                ui.add(egui::TextEdit::singleline(&mut self.credential_token).password(!self.show_tokens).margin(egui::Margin::symmetric(10, 9))
-                            .desired_width(f32::INFINITY).hint_text("Paste the ltoken_v2 value only"));
-                ui.label("HoYoLAB account ID value");
-                ui.add(egui::TextEdit::singleline(&mut self.credential_id).margin(egui::Margin::symmetric(10, 9))
-                            .desired_width(f32::INFINITY).hint_text("Paste the ltuid_v2 value only"));
+            let connected = if hoyo {
+                !account.hoyo_token.is_empty()
             } else {
-                ui.label("SKPORT account token");
-                ui.add(egui::TextEdit::singleline(&mut self.skport_token).password(!self.show_tokens).margin(egui::Margin::symmetric(10, 9))
-                            .desired_width(f32::INFINITY).hint_text("Paste token or account-token JSON"));
+                !account.skport_token.is_empty()
+            };
+            if hoyo {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("HoYoLAB token value")
+                        .size(12.0)
+                        .family(fonts::semibold()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.credential_token)
+                        .password(!self.show_tokens)
+                        .margin(egui::Margin::symmetric(12, 12))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Paste the ltoken_v2 value only"),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("HoYoLAB account ID value")
+                        .size(12.0)
+                        .family(fonts::semibold()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.credential_id)
+                        .margin(egui::Margin::symmetric(12, 12))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Paste the ltuid_v2 value only"),
+                );
+            } else {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("SKPORT account token")
+                        .size(12.0)
+                        .family(fonts::semibold()),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.skport_token)
+                        .password(!self.show_tokens)
+                        .margin(egui::Margin::symmetric(12, 12))
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Paste token or account-token JSON"),
+                );
             }
-            ui.label(RichText::new(if connected { "Connected · leave fields blank to keep saved values" } else { "Not connected" }).size(12.0).color(if connected { self.accent } else { MUTED }));
+            ui.label(
+                RichText::new(if connected {
+                    "Connected · leave fields blank to keep saved values"
+                } else {
+                    "Not connected"
+                })
+                .size(12.0)
+                .color(if connected { self.accent } else { MUTED }),
+            );
             ui.add_space(8.0);
             ui.push_id(if hoyo { "hoyo-guide" } else { "skport-guide" }, |ui| {
                 ui.collapsing(if hoyo { "How to get your HoYoLAB cookie" } else { "How to get your SKPORT account token" }, |ui| {
@@ -189,9 +271,37 @@ impl TrackerApp {
                     }
                 });
             });
-            if ui.add_enabled(connected, egui::Button::new(if hoyo { "Disconnect HoYoLAB" } else { "Disconnect SKPORT" })).on_hover_text(format!("Remove only this connection from {}. History is kept.", account.name)).clicked() {
-                if let Some(a) = self.settings.accounts.iter_mut().find(|a| a.id == account.id) {
-                    if hoyo { a.hoyo_id.clear(); a.hoyo_token.clear(); } else { a.skport_token.clear(); }
+            if ui
+                .add_enabled(
+                    connected,
+                    egui::Button::new(
+                        RichText::new(if hoyo {
+                            "Disconnect HoYoLAB"
+                        } else {
+                            "Disconnect SKPORT"
+                        })
+                        .color(Color32::from_rgb(243, 164, 173)),
+                    )
+                    .frame(false),
+                )
+                .on_hover_text(format!(
+                    "Remove only this connection from {}. History is kept.",
+                    account.name
+                ))
+                .clicked()
+            {
+                if let Some(a) = self
+                    .settings
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == account.id)
+                {
+                    if hoyo {
+                        a.hoyo_id.clear();
+                        a.hoyo_token.clear();
+                    } else {
+                        a.skport_token.clear();
+                    }
                 }
                 self.save();
                 self.snapshots.clear();
@@ -203,17 +313,38 @@ impl TrackerApp {
 
     fn security_settings(&self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Saved account protection")
-                .size(22.0)
-                .strong(),
+            RichText::new("Automatic unlocking is enabled through Windows Credential Manager.")
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
         );
-        ui.label("Connections are encrypted locally and unlock automatically through your operating system's credential store.");
-        ui.label(RichText::new("The native app uses its own storage. Browser tracker accounts and history are not imported automatically.").color(MUTED));
-        if let Some(vault) = &self.vault {
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("Saved account protection")
+                .size(18.0)
+                .family(fonts::bold()),
+        );
+        ui.add_space(7.0);
+        ui.label(RichText::new("Your account credentials are encrypted locally. Windows unlocks them for your signed-in user.").size(12.0).color(ui.visuals().weak_text_color()));
+        ui.add_space(18.0);
+        fieldset(ui, "Credential storage", |ui| {
+            ui.label(
+                RichText::new("Encryption")
+                    .size(12.0)
+                    .family(fonts::semibold()),
+            );
+            ui.label("AES-256-GCM · key protected by Windows");
             ui.add_space(12.0);
-            ui.label("Data folder");
-            ui.label(vault.root.display().to_string());
-        }
+            ui.label(
+                RichText::new("Data folder")
+                    .size(12.0)
+                    .family(fonts::semibold()),
+            );
+            if let Some(vault) = &self.vault {
+                ui.label(vault.root.display().to_string());
+            } else {
+                ui.label("Sample mode · no saved accounts are accessed");
+            }
+        });
     }
     pub(super) fn save_connections(&mut self, ctx: &egui::Context) {
         let Some(mut account) = self.settings.active().cloned() else {
@@ -271,4 +402,33 @@ fn interval_label(minutes: u32) -> String {
     } else {
         format!("{} hours", minutes / 60)
     }
+}
+
+fn fieldset(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let fill = ui.visuals().extreme_bg_color;
+    let response = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(54, 58, 81)))
+        .corner_radius(12)
+        .inner_margin(20)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add_space(10.0);
+            add(ui);
+        });
+    let galley = ui.painter().layout_no_wrap(
+        title.into(),
+        egui::FontId::new(15.0, fonts::bold()),
+        ui.visuals().text_color(),
+    );
+    let pos = response.response.rect.min + Vec2::new(28.0, -galley.size().y / 2.0);
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            pos - Vec2::new(7.0, 0.0),
+            galley.size() + Vec2::new(14.0, 0.0),
+        ),
+        0.0,
+        fill,
+    );
+    ui.painter().galley(pos, galley, ui.visuals().text_color());
 }

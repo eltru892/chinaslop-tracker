@@ -226,3 +226,28 @@ test('weekly keys use local Mondays in positive and negative offsets, DST and ye
     ]);
   }
 });
+
+test('profile history links retained game records without falling back to another profile', async (t) => {
+  const { store } = await storage(t);
+  store.record(row(now - 86400000, { genshin: progress('old-a') }));
+  store.record(
+    row(now - 2000, { genshin: progress('old-a'), hsr: progress('rail-a') }),
+    'profile-a',
+  );
+  store.record(
+    row(now - 1000, { genshin: progress('b'), endfield: progress('end-b') }),
+    'profile-b',
+  );
+  const one = store.page({ accounts: store.profileAccounts('profile-a') });
+  assert.equal(one.total, 2, 'refresh links earlier records with the same identity');
+  assert.deepEqual(Object.keys(one.rows[0].snapshot.games).sort(), ['genshin', 'hsr']);
+  assert.equal(one.rows[0].snapshot.games.genshin.identity.uid, 'old-a');
+  assert.equal(store.page({ accounts: store.profileAccounts('never-synced') }).total, 0);
+  store.record(row(now, { genshin: { error: 'failed' } }), 'profile-a');
+  assert.deepEqual(store.profileAccounts('profile-a'), {
+    genshin: historyAccount('genshin', progress('old-a')).id,
+    hsr: historyAccount('hsr', progress('rail-a')).id,
+    zzz: '',
+    endfield: '',
+  });
+});

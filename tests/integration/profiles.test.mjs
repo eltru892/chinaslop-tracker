@@ -110,6 +110,21 @@ test('profiles migrate, switch, persist, isolate history, reject stale edits, an
   assert.equal(state.profiles.activeId, first);
   assert.equal((await api('/api/history/accounts')).current.genshin, firstHistory);
   assert.equal((await api('/api/history/accounts')).accounts.length, 2);
+  const picker = await api('/api/history/accounts');
+  assert.deepEqual(picker.profiles.map((profile) => profile.id).sort(), [first, second].sort());
+  for (const kind of ['daily', 'weekly']) {
+    const one = await api(`/api/history?profile=${first}&kind=${kind}`);
+    const two = await api(`/api/history?profile=${second}&kind=${kind}`);
+    assert.equal(one.rows[0].snapshot.games.genshin.identity.uid, '111');
+    assert.equal(two.rows[0].snapshot.games.genshin.identity.uid, '222');
+  }
+  await api('/api/history?profile=missing', undefined, 400);
+  assert.equal(
+    (await api('/api/state')).profiles.activeId,
+    first,
+    'viewing history does not switch the active profile',
+  );
+
   await api('/api/profiles', { action: 'switch', id: first, expectedActiveId: second }, 409);
   await api('/api/profiles', { action: 'switch', id: 'missing', expectedActiveId: first }, 400);
   await api('/api/profiles', { action: 'invalid', expectedActiveId: first }, 400);

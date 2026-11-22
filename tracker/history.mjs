@@ -196,9 +196,18 @@ export async function openHistoryStore(directory, { now = () => Date.now() } = {
         legacy: !!row.legacy,
         lastSeen: new Date(row.last_seen).toISOString(),
       })),
-    record(snapshot) {
+    profileAccounts(profileId) {
+      const linked = metadata('profile-accounts', {})[profileId] || {};
+      return Object.fromEntries(HISTORY_GAMES.map((game) => [game, linked[game] || '']));
+    },
+    record(snapshot, profileId) {
       return transaction(() => {
         const active = insert(snapshot);
+        if (profileId) {
+          const linked = metadata('profile-accounts', {});
+          linked[profileId] = { ...linked[profileId], ...active };
+          setMeta.run('profile-accounts', JSON.stringify(linked));
+        }
         const current = store.current();
         for (const [game, data] of Object.entries(snapshot.games || {})) {
           if (data.disconnected) delete current[game];

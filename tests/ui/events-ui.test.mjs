@@ -170,12 +170,23 @@ test('history skips unchanged polls, reloads at boundaries, and retries failed p
       previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name],
     );
   }
+  const historyUrls = [];
   let requests = 0,
     fail = false;
   t.mock.method(globalThis, 'fetch', async (url) => {
     requests++;
+    historyUrls.push(url);
     if (url === '/api/history/accounts')
-      return { ok: true, json: async () => ({ accounts: [], current: {} }) };
+      return {
+        ok: true,
+        json: async () => ({
+          profiles: [
+            { id: 'profile-a', name: 'Lumine' },
+            { id: 'profile-b', name: 'Stelle' },
+          ],
+          activeProfileId: 'profile-a',
+        }),
+      };
     return {
       ok: !fail,
       json: async () =>
@@ -207,4 +218,20 @@ test('history skips unchanged polls, reloads at boundaries, and retries failed p
   get('historyDailySize').listeners.change({ target: { value: '1' } });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(requests, 16, 'page controls must still fetch immediately');
+  const controls = get('historyAccounts');
+  assert.equal(controls.children.length, 1, 'one shared account dropdown');
+  const select = controls.children[0].children[0];
+  assert.equal(select.children.length, 2);
+  select.value = 'profile-b';
+  select.listeners.change();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests, 18);
+  for (const url of historyUrls.slice(-2)) {
+    const params = new URL(url, 'http://localhost').searchParams;
+    assert.equal(params.get('profile'), 'profile-b');
+    assert.equal(params.get('page'), '0');
+    assert.equal(params.has('genshin'), false);
+  }
+  await history.load(snapshot, { activeId: 'profile-a', items: [] });
+  assert.equal(requests, 21, 'profile changes also invalidate the history options');
 });

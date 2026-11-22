@@ -1,50 +1,207 @@
 use super::{widgets::*, *};
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Draft {
+    pub palette: usize,
+    pub background: String,
+    pub dim: u8,
+    pub color: [u8; 3],
+}
+impl Draft {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            palette: settings.palette,
+            background: settings.background.clone(),
+            dim: settings.background_dim,
+            color: settings.appearance_color,
+        }
+    }
+}
 impl TrackerApp {
     pub(super) fn appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Appearance");
-        let old = self.settings.palette;
+        ui.label(RichText::new("Appearance").size(18.0).family(fonts::bold()));
+        ui.add_space(7.0);
+        ui.label(
+            RichText::new("Selecting an image automatically matches the palette to its colors. You can also choose a palette below. Preview changes, then save to keep them on this computer.")
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+        ui.add_space(10.0);
+        let before = self.appearance_draft.clone();
+        let width = if ui.available_width() >= 700.0 {
+            (ui.available_width() - 18.0) / 2.0
+        } else {
+            ui.available_width()
+        };
+        ui.label(
+            RichText::new("Color palette")
+                .size(12.0)
+                .family(fonts::bold()),
+        );
+        let names = [
+            "Midnight",
+            "Default",
+            "Blue",
+            "Forest",
+            "Plum",
+            "Custom",
+            "From background image",
+        ];
+        egui::ComboBox::from_id_salt("appearance-palette")
+            .width(width)
+            .selected_text(names[self.appearance_draft.palette.min(6)])
+            .show_ui(ui, |ui| {
+                for i in [1, 0, 2, 3, 4, 5, 6] {
+                    ui.add_enabled_ui(
+                        i != 6 || !self.appearance_draft.background.is_empty(),
+                        |ui| {
+                            ui.selectable_value(&mut self.appearance_draft.palette, i, names[i]);
+                        },
+                    );
+                }
+            });
+        if self.appearance_draft.palette == 5 {
+            ui.horizontal(|ui| {
+                ui.label("Custom color");
+                ui.color_edit_button_srgb(&mut self.appearance_draft.color);
+            });
+        }
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(25)))
+            .corner_radius(12)
+            .inner_margin(if ui.available_width() < 700.0 { 1 } else { 4 })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                egui::CollapsingHeader::new(
+                    RichText::new(format!(
+                        "Endfield backgrounds   {} images",
+                        self.artwork.len()
+                    ))
+                    .size(16.0)
+                    .family(fonts::semibold()),
+                )
+                .id_salt("endfield-gallery")
+                .default_open(false)
+                .show(ui, |ui| self.background_gallery(ui, ctx));
+            });
+        ui.add_space(18.0);
+        if ui.available_width() >= 700.0 {
+            ui.columns(2, |columns| {
+                self.background_field(&mut columns[0], ctx);
+                self.overlay_field(&mut columns[1]);
+            });
+        } else {
+            self.background_field(ui, ctx);
+            ui.add_space(16.0);
+            self.overlay_field(ui);
+        }
+        ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
-            for (i, name) in ["Mint", "Purple", "Blue", "Rose", "Amber"]
-                .iter()
-                .enumerate()
+            if primary_button(ui, "Save appearance", self.accent).clicked() {
+                self.settings.palette = self.appearance_draft.palette;
+                self.settings.background = self.appearance_draft.background.clone();
+                self.settings.background_dim = self.appearance_draft.dim;
+                self.settings.appearance_color = self.appearance_draft.color;
+                if self.save() {
+                    self.status = "Appearance saved".into();
+                }
+            }
+            if ui
+                .add_enabled(
+                    !self.appearance_draft.background.is_empty(),
+                    egui::Button::new("Remove image"),
+                )
+                .clicked()
             {
-                ui.selectable_value(&mut self.settings.palette, i, *name);
+                self.appearance_draft.background.clear();
+                if self.appearance_draft.palette == 6 {
+                    self.appearance_draft.palette = 1;
+                }
+            }
+            if ui
+                .add(egui::Button::new("Reset appearance").frame(false))
+                .clicked()
+            {
+                self.appearance_draft = Draft::from_settings(&Settings::default());
             }
         });
-        if old != self.settings.palette {
-            self.settings.background.clear();
-            self.save();
+        if before.palette != self.appearance_draft.palette
+            || before.color != self.appearance_draft.color
+            || before.background != self.appearance_draft.background
+        {
             self.load_background(ctx);
         }
-        ui.horizontal(|ui| {
-            if ui.button("Choose background image").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                    .pick_file()
-            {
-                self.settings.background = path.to_string_lossy().into();
-                self.save();
-                self.load_background(ctx);
-            }
-            if ui.button("Remove background").clicked() {
-                self.settings.background.clear();
-                self.save();
-                self.load_background(ctx);
-            }
-        });
-        let mut dim_percent = (self.settings.background_dim as f32 / 2.55).round() as u8;
-        if ui
-            .add(
-                egui::Slider::new(&mut dim_percent, 0..=90)
-                    .suffix("%")
-                    .text("Background dimming"),
-            )
-            .changed()
-        {
-            self.settings.background_dim = (dim_percent as f32 * 2.55).round() as u8;
-            self.save();
-        }
-        ui.add_space(16.0);
+    }
+    fn background_field(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        ui.label(
+            RichText::new("Background image")
+                .size(12.0)
+                .family(fonts::bold()),
+        );
+        egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(30)))
+            .corner_radius(11)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if ui.button("Choose file").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                            .pick_file()
+                    {
+                        self.appearance_draft.background = path.to_string_lossy().into();
+                        self.appearance_draft.palette = 6;
+                    }
+                    let name = if self.appearance_draft.background.is_empty() {
+                        "No file chosen".into()
+                    } else {
+                        PathBuf::from(&self.appearance_draft.background)
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .size(12.0)
+                                .color(ui.visuals().weak_text_color()),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        ui.label(
+            RichText::new("JPG, PNG or WebP. Preview changes, then save.")
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+    }
+    fn overlay_field(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Image overlay")
+                .size(12.0)
+                .family(fonts::bold()),
+        );
+        let mut percent = (self.appearance_draft.dim as f32 / 2.55).round() as u8;
+        ui.label(
+            RichText::new(format!("{percent}%"))
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+        overlay_slider(ui, &mut percent, self.accent);
+        self.appearance_draft.dim = (percent as f32 * 2.55).round() as u8;
+        ui.label(
+            RichText::new("Keep text readable over your image.")
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+    }
+    fn background_gallery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label("Find an operator");
         ui.add_space(6.0);
         ui.add(
@@ -120,7 +277,9 @@ impl TrackerApp {
                                         }
                                     }
                                     ui.label(RichText::new(name).size(13.0).color(
-                                        if self.settings.background == format!("asset:{file}") {
+                                        if self.appearance_draft.background
+                                            == format!("asset:{file}")
+                                        {
                                             self.accent
                                         } else {
                                             MUTED
@@ -136,26 +295,20 @@ impl TrackerApp {
                 }
             });
         if let Some(path) = chosen {
-            self.settings.background = path;
-            self.save();
+            self.appearance_draft.background = path;
+            self.appearance_draft.palette = 6;
             self.load_background(ctx);
         }
     }
     pub(super) fn load_background(&mut self, ctx: &egui::Context) {
-        self.background_key = self.settings.background.clone();
+        self.background_key = self.appearance_draft.background.clone();
         self.background = None;
-        self.accent = [
-            Color32::from_rgb(112, 221, 186),
-            Color32::from_rgb(189, 167, 255),
-            Color32::from_rgb(130, 185, 255),
-            Color32::from_rgb(245, 170, 200),
-            Color32::from_rgb(243, 187, 104),
-        ][self.settings.palette.min(4)];
-        if !self.settings.background.is_empty() {
-            let path = if let Some(file) = self.settings.background.strip_prefix("asset:") {
+        self.accent = Color32::from_rgb(178, 159, 234);
+        if !self.appearance_draft.background.is_empty() {
+            let path = if let Some(file) = self.appearance_draft.background.strip_prefix("asset:") {
                 assets().join(file)
             } else {
-                PathBuf::from(&self.settings.background)
+                PathBuf::from(&self.appearance_draft.background)
             };
             match image::open(path) {
                 Ok(image) => {
@@ -185,48 +338,215 @@ impl TrackerApp {
                 Err(_) => self.status = "Background could not be loaded.".into(),
             }
         }
-        let mut visuals = egui::Visuals::dark();
-        visuals.override_text_color = Some(TEXT);
-        visuals.panel_fill = Color32::from_rgb(
-            self.accent.r() / 18 + 14,
-            self.accent.g() / 18 + 18,
-            self.accent.b() / 18 + 25,
+        let base = match self.appearance_draft.palette {
+            0 => [7, 11, 19],
+            2 => [11, 27, 50],
+            3 => [11, 33, 28],
+            4 => [36, 20, 44],
+            5 => self.appearance_draft.color,
+            6 => [self.accent.r(), self.accent.g(), self.accent.b()],
+            _ => [12, 16, 27],
+        };
+        let (h, s, l) = rgb_hsl(base);
+        let light = self.appearance_draft.palette != 6 && l > 0.72;
+        let saturation = if s < 0.08 {
+            0.0
+        } else {
+            (s * 100.0).clamp(18.0, 48.0)
+        };
+        let tone = |dark: f32, bright: f32, weight: f32, offset: f32| {
+            hsl_rgb(
+                (h + offset + 360.0) % 360.0,
+                (saturation * weight).round() / 100.0,
+                if light { bright } else { dark },
+            )
+        };
+        self.accent = hsl_rgb(
+            (h + 30.0) % 360.0,
+            if saturation == 0.0 { 0.0 } else { 0.64 },
+            if light { 0.32 } else { 0.77 },
         );
-        visuals.window_fill = visuals.panel_fill;
-        visuals.extreme_bg_color = Color32::from_rgb(
-            self.accent.r() / 26 + 6,
-            self.accent.g() / 26 + 10,
-            self.accent.b() / 26 + 18,
-        );
-        visuals.widgets.inactive.bg_fill = visuals.panel_fill;
-        visuals.widgets.inactive.weak_bg_fill = visuals.panel_fill;
+        let mut visuals = if light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+        visuals.override_text_color = Some(tone(0.95, 0.12, 0.3, 0.0));
+        visuals.weak_text_color = Some(tone(0.69, 0.35, 0.35, 0.0));
+        visuals.panel_fill = tone(0.12, 0.99, 0.8, 0.0);
+        visuals.window_fill = tone(0.07, 0.96, 1.0, -15.0);
+        visuals.extreme_bg_color = tone(0.07, 1.0, 0.7, 5.0);
+        visuals.widgets.inactive.bg_fill = tone(0.09, 0.94, 0.75, -5.0);
+        visuals.widgets.inactive.weak_bg_fill = visuals.extreme_bg_color;
         visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0_f32, self.accent.gamma_multiply(0.25));
+            egui::Stroke::new(1.0_f32, tone(0.28, 0.74, 0.65, 15.0));
         for widget in [
             &mut visuals.widgets.inactive,
             &mut visuals.widgets.hovered,
             &mut visuals.widgets.active,
             &mut visuals.widgets.noninteractive,
         ] {
-            widget.corner_radius = egui::CornerRadius::same(9);
+            widget.corner_radius = egui::CornerRadius::same(11);
         }
         visuals.selection.bg_fill = self.accent.gamma_multiply(0.45);
         visuals.widgets.active.bg_fill = self.accent.gamma_multiply(0.35);
         visuals.widgets.hovered.bg_fill = self.accent.gamma_multiply(0.25);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("settings-panel-color"),
+                tone(0.13, 0.98, 0.8, 10.0),
+            )
+        });
         ctx.set_visuals(visuals);
         ctx.style_mut(|style| {
-            style.spacing.button_padding = Vec2::new(14.0, 10.0);
+            style.spacing.button_padding = Vec2::new(16.0, 11.0);
+            style.spacing.item_spacing = Vec2::new(12.0, 9.0);
             style.spacing.interact_size.y = 36.0;
             style.spacing.combo_height = 280.0;
             style
                 .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-            style
-                .text_styles
-                .insert(egui::TextStyle::Heading, egui::FontId::proportional(25.0));
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+            style.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::new(13.0, fonts::bold()),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::new(21.0, fonts::bold()),
+            );
         });
+    }
+}
+
+fn rgb_hsl(rgb: [u8; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = rgb.map(|v| v as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let l = (max + min) / 2.0;
+    if d == 0.0 {
+        return (220.0, 0.0, l);
+    }
+    let h = if max == r {
+        (g - b) / d
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (
+        (h * 60.0 + 360.0) % 360.0,
+        d / (1.0 - (2.0 * l - 1.0).abs()),
+        l,
+    )
+}
+fn hsl_rgb(h: f32, s: f32, l: f32) -> Color32 {
+    let a = s * l.min(1.0 - l);
+    let channel = |n: f32| {
+        let k = (n + h / 30.0) % 12.0;
+        ((l - a * (-1.0_f32).max((k - 3.0).min(9.0 - k).min(1.0))) * 255.0).round() as u8
+    };
+    Color32::from_rgb(channel(0.0), channel(8.0), channel(4.0))
+}
+
+/// Keep egui's accessible slider interaction, with the web range control's visible rail and thumb.
+fn overlay_slider(ui: &mut egui::Ui, percent: &mut u8, accent: Color32) -> egui::Response {
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = ui.available_width();
+            ui.spacing_mut().interact_size.y = 22.0;
+            let visuals = ui.visuals_mut();
+            for widget in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                widget.bg_fill = Color32::TRANSPARENT;
+                widget.fg_stroke = egui::Stroke::NONE;
+            }
+            ui.add(
+                egui::Slider::new(percent, 0..=90)
+                    .step_by(5.0)
+                    .show_value(false)
+                    .trailing_fill(false)
+                    .handle_shape(egui::style::HandleShape::Circle),
+            )
+        })
+        .inner;
+    let rect = response.rect;
+    let radius = rect.height() * 0.4;
+    let range = rect.x_range().shrink(radius);
+    let center = egui::pos2(egui::lerp(range, *percent as f32 / 90.0), rect.center().y);
+    let rail = egui::Rect::from_min_max(
+        egui::pos2(range.min, center.y - 3.0),
+        egui::pos2(range.max, center.y + 3.0),
+    );
+    ui.painter().rect(
+        rail,
+        3.0,
+        Color32::from_rgb(65, 70, 78),
+        egui::Stroke::new(1.0_f32, Color32::from_gray(125)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(rail.min, egui::pos2(center.x, rail.bottom())),
+        3.0,
+        accent,
+    );
+    ui.painter().circle_filled(center, 8.0, accent);
+    if response.has_focus() {
+        ui.painter()
+            .circle_stroke(center, 11.0, egui::Stroke::new(1.0_f32, accent));
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overlay_slider_changes_with_pointer_and_leaves_saved_preferences_alone() {
+        let ctx = egui::Context::default();
+        let settings = Settings::default();
+        let mut draft = Draft::from_settings(&settings);
+        let mut percent = 65;
+        let mut rect = egui::Rect::NOTHING;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(500.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let _ = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rect = overlay_slider(ui, &mut percent, Color32::LIGHT_BLUE).rect;
+                });
+            });
+        }
+        let position = egui::pos2(rect.right() - 24.0, rect.center().y);
+        let mut clicked = input;
+        clicked.events = vec![
+            egui::Event::PointerMoved(position),
+            egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ];
+        let _ = ctx.run(clicked, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                overlay_slider(ui, &mut percent, Color32::LIGHT_BLUE);
+            });
+        });
+        assert!(
+            percent >= 85,
+            "Slider must respond to pointer input: {percent}"
+        );
+        draft.dim = (percent as f32 * 2.55).round() as u8;
+        assert_ne!(draft.dim, settings.background_dim);
+        assert_eq!(settings.background_dim, 166);
     }
 }

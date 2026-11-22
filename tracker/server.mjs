@@ -278,7 +278,7 @@ async function sync() {
     refreshProgress = { phase: 'saving', active: [] };
     partial = Object.values(incoming.games).some((game) => game.error && !game.disconnected);
     const snapshot = mergeSnapshot(latest, incoming);
-    historyStore.record(snapshot);
+    historyStore.record(snapshot, credentials.activeProfileId);
     latest = snapshot;
     lastError = null;
     // Use a successful live identity, never a stale snapshot from another account.
@@ -446,15 +446,27 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (url.pathname === '/api/history/accounts' && req.method === 'GET')
-      return send(res, 200, { accounts: historyStore.accounts(), current: historyStore.current() });
+      return send(res, 200, {
+        accounts: historyStore.accounts(),
+        current: historyStore.current(),
+        profiles: unlockedSecrets?.profiles?.map(({ id, name }) => ({ id, name })) || [],
+        activeProfileId: unlockedSecrets?.activeProfileId || '',
+      });
     if (url.pathname === '/api/history' && req.method === 'GET') {
       try {
-        const accounts = Object.fromEntries(
+        let accounts = Object.fromEntries(
           HISTORY_GAMES.filter((game) => url.searchParams.has(game)).map((game) => [
             game,
             url.searchParams.get(game),
           ]),
         );
+        if (url.searchParams.has('profile')) {
+          if (!unlockedSecrets) return send(res, 423, { error: 'Unlock encrypted storage first' });
+          const profile = url.searchParams.get('profile');
+          if (!unlockedSecrets.profiles.some((item) => item.id === profile))
+            return send(res, 400, { error: 'Saved account not found.' });
+          accounts = historyStore.profileAccounts(profile);
+        }
         return send(
           res,
           200,

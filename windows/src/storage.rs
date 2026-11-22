@@ -123,12 +123,19 @@ impl History {
                 "PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,label TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history(account TEXT NOT NULL,kind TEXT NOT NULL,period TEXT NOT NULL,observed TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(account,kind,period));
-            CREATE INDEX IF NOT EXISTS history_period ON history(kind,period DESC);",
+            CREATE INDEX IF NOT EXISTS history_period ON history(kind,period DESC);
+            CREATE TABLE IF NOT EXISTS profile_games(profile TEXT NOT NULL,game TEXT NOT NULL,account TEXT NOT NULL,PRIMARY KEY(profile,game));",
             )
             .map_err(|_| "Could not initialize history database.")?;
         Ok(Self { connection })
     }
     pub fn save(&mut self, snapshots: &[Snapshot]) -> Result<()> {
+        self.save_linked(snapshots, None)
+    }
+    pub fn save_for_profile(&mut self, snapshots: &[Snapshot], profile: &str) -> Result<()> {
+        self.save_linked(snapshots, Some(profile))
+    }
+    fn save_linked(&mut self, snapshots: &[Snapshot], profile: Option<&str>) -> Result<()> {
         let transaction = self
             .connection
             .transaction()
@@ -146,6 +153,9 @@ impl History {
                     ],
                 )
                 .map_err(|_| "Could not save history account.")?;
+            if let Some(profile) = profile {
+                transaction.execute("INSERT INTO profile_games VALUES(?1,?2,?3) ON CONFLICT(profile,game) DO UPDATE SET account=excluded.account",params![profile,s.game,s.identity()]).map_err(|_|"Could not link profile history.")?;
+            }
             for weekly in [false, true] {
                 transaction
                     .execute(
@@ -165,6 +175,32 @@ impl History {
             .commit()
             .map_err(|_| "Could not commit history.".into())
     }
+    pub fn read_profile_periods(
+        &self,
+        profile: &str,
+        weekly: bool,
+        page: usize,
+        size: usize,
+    ) -> Result<(Vec<(String, Snapshot)>, usize)> {
+        // Missing connections must match no rows, never fall back to another profile.
+        let mut accounts: [String; 4] = std::array::from_fn(|_| "unlinked-profile-game".into());
+        let mut statement = self
+            .connection
+            .prepare("SELECT game,account FROM profile_games WHERE profile=?1")
+            .map_err(|_| "Profile history query failed.")?;
+        let rows = statement
+            .query_map(params![profile], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| "Profile history query failed.")?;
+        for row in rows {
+            let (game, account) = row.map_err(|_| "Profile history read failed.")?;
+            if let Some(index) = crate::model::GAMES.iter().position(|g| *g == game) {
+                accounts[index] = account;
+            }
+        }
+        self.read_selected_periods(&accounts, weekly, page, size)
+    }
     pub fn accounts(&self) -> Result<Vec<(String, String)>> {
         let mut statement = self
             .connection
@@ -177,6 +213,57 @@ impl History {
             .map_err(|_| "History account read failed.".into())
     }
     /// Paginate complete dates/weeks, so a page never splits the four games of one entry.
+    /// Filter each game independently before date pagination, retaining deleted accounts.
+    pub fn read_selected_periods(
+        &self,
+        accounts: &[String; 4],
+        weekly: bool,
+        page: usize,
+        size: usize,
+    ) -> Result<(Vec<(String, Snapshot)>, usize)> {
+        let kind = if weekly { "weekly" } else { "daily" };
+        let size = size.clamp(1, 100);
+        let filter = "kind=?1 AND (?2='' OR account NOT LIKE 'genshin:%' OR account=?2) AND (?3='' OR account NOT LIKE 'hsr:%' OR account=?3) AND (?4='' OR account NOT LIKE 'zzz:%' OR account=?4) AND (?5='' OR account NOT LIKE 'endfield:%' OR account=?5)";
+        let total = self
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(DISTINCT period) FROM history WHERE {filter}"),
+                params![kind, accounts[0], accounts[1], accounts[2], accounts[3]],
+                |row| row.get(0),
+            )
+            .map_err(|_| "History count failed.")?;
+        let query = format!(
+            "WITH selected AS (SELECT DISTINCT period FROM history WHERE {filter} ORDER BY period DESC LIMIT ?6 OFFSET ?7) SELECT period,payload FROM history WHERE {filter} AND period IN (SELECT period FROM selected) ORDER BY period DESC,account"
+        );
+        let mut statement = self
+            .connection
+            .prepare(&query)
+            .map_err(|_| "History query failed.")?;
+        let rows = statement
+            .query_map(
+                params![
+                    kind,
+                    accounts[0],
+                    accounts[1],
+                    accounts[2],
+                    accounts[3],
+                    size,
+                    page.saturating_mul(size)
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|_| "History query failed.")?;
+        let mut result = Vec::new();
+        for row in rows {
+            let (period, payload) = row.map_err(|_| "History read failed.")?;
+            result.push((
+                period,
+                serde_json::from_str(&payload).map_err(|_| "A history record is unreadable.")?,
+            ));
+        }
+        Ok((result, total))
+    }
+
     pub fn read_periods(
         &self,
         account: &str,

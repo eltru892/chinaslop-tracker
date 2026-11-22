@@ -7,7 +7,6 @@ import {
   readStoredJSON,
   writeStoredJSON,
   metricLabel,
-  serverName,
   displayProgress,
   progressText,
   requestJson,
@@ -68,59 +67,41 @@ export function initHistory({ enabled }) {
   }
   let lastLoadedSignature = null;
   let historyLoadSequence = 0;
-  let historyAccounts = [];
-  let historyCurrent = {};
-  // Store account IDs as view preferences; history itself remains in server-side SQLite.
-  let historySelections = readStoredJSON('tracker-history-accounts', {});
+  let historyProfiles = [];
+  let historyActiveProfile = '';
+  let historyProfile = readStoredJSON('tracker-history-profile', '');
   let historyAccountSignature = '';
-  // Separate request counters prevent slow responses from restoring an older selection.
   const historyRequests = { daily: 0, weekly: 0 };
   function renderHistoryAccounts() {
-    const signature = JSON.stringify([historyAccounts, historyCurrent, historySelections]);
-    // Avoid rebuilding account selectors on every poll when their contents are unchanged.
+    if (!historyProfiles.some((profile) => profile.id === historyProfile))
+      historyProfile = historyActiveProfile || historyProfiles[0]?.id || '';
+    const signature = JSON.stringify([historyProfiles, historyProfile]);
     if (signature === historyAccountSignature) return;
     historyAccountSignature = signature;
     const controls = getElement('historyAccounts');
-    controls.replaceChildren();
-    for (const game of GAME_ORDER) {
-      const label = createElement('label', 'historyAccountPicker', GAME_NAMES[game]);
-      const select = createElement('select');
-      select.setAttribute('aria-label', `${GAME_NAMES[game]} history account`);
-      const accounts = historyAccounts.filter((account) => account.game === game);
-      const defaultAccount =
-        accounts.find((account) => account.id === historyCurrent[game]) || accounts[0];
-      const describe = (account) =>
-        account.legacy
-          ? 'Legacy history'
-          : `${account.nickname || account.uid} · ${serverName(game, account.region)} Server · UID ${account.uid}`;
-      const current = createElement(
-        'option',
-        '',
-        defaultAccount
-          ? `${historyCurrent[game] ? 'Current' : 'Most recent'}: ${describe(defaultAccount)}`
-          : 'No saved accounts',
-      );
-      current.value = 'current';
-      select.append(current);
-      for (const account of accounts) {
-        const option = createElement('option', '', describe(account));
-        option.value = account.id;
-        select.append(option);
-      }
-      if (!accounts.some((account) => account.id === historySelections[game]))
-        delete historySelections[game];
-      select.value = historySelections[game] || 'current';
-      select.disabled = accounts.length === 0;
-      select.addEventListener('change', () => {
-        if (select.value === 'current') delete historySelections[game];
-        else historySelections[game] = select.value;
-        writeStoredJSON('tracker-history-accounts', historySelections);
-        historyPages.daily.page = historyPages.weekly.page = 0;
-        void loadHistoryPages();
-      });
-      label.append(select);
-      controls.append(label);
+    const label = createElement('label', 'historyAccountPicker');
+    const select = createElement('select');
+    select.setAttribute('aria-label', 'History account');
+    for (const profile of historyProfiles) {
+      const option = createElement('option', '', profile.name);
+      option.value = profile.id;
+      select.append(option);
     }
+    if (!historyProfiles.length) {
+      const option = createElement('option', '', 'No saved profiles');
+      option.value = '';
+      select.append(option);
+    }
+    select.value = historyProfile;
+    select.disabled = !historyProfiles.length;
+    select.addEventListener('change', () => {
+      historyProfile = select.value;
+      writeStoredJSON('tracker-history-profile', historyProfile);
+      historyPages.daily.page = historyPages.weekly.page = 0;
+      void loadHistoryPages();
+    });
+    label.append(select);
+    controls.replaceChildren(label);
   }
   const mobileHistory = window.matchMedia('(max-width:700px)').matches;
   const historyPages = {
@@ -151,7 +132,7 @@ export function initHistory({ enabled }) {
         createElement(
           'p',
           'historyEmpty',
-          'No history for the selected accounts. Choose a previous account above or connect and refresh.',
+          'No history for this profile. Refresh its connections to link existing game history.',
         ),
       );
     for (const { snapshot, date } of visible) {
@@ -189,10 +170,7 @@ export function initHistory({ enabled }) {
       size: state.size,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     });
-    for (const game of GAME_ORDER) {
-      const accounts = historyAccounts.filter((account) => account.game === game);
-      params.set(game, historySelections[game] || historyCurrent[game] || accounts[0]?.id || '');
-    }
+    params.set('profile', historyProfile);
     getElement(containerId).setAttribute('aria-busy', 'true');
     try {
       const result = await requestJson(`/api/history?${params}`);
@@ -214,11 +192,12 @@ export function initHistory({ enabled }) {
     if (!results.every(Boolean)) lastLoadedSignature = null;
     return results.every(Boolean);
   }
-  async function loadHistory(snapshot) {
+  async function loadHistory(snapshot, profiles) {
     if (!enabled) return;
     // Poll history on new snapshots, local day/zone changes, and hourly for retention expiry.
     const signature = JSON.stringify([
       snapshot,
+      profiles,
       localDateKey(new Date(Date.now())),
       Intl.DateTimeFormat().resolvedOptions().timeZone,
       Math.floor(Date.now() / 3600000),
@@ -227,8 +206,8 @@ export function initHistory({ enabled }) {
     const sequence = ++historyLoadSequence;
     const result = await requestJson('/api/history/accounts');
     if (sequence !== historyLoadSequence) return;
-    historyAccounts = result.accounts;
-    historyCurrent = result.current;
+    historyProfiles = result.profiles || [];
+    historyActiveProfile = result.activeProfileId || '';
     renderHistoryAccounts();
     if ((await loadHistoryPages()) && sequence === historyLoadSequence)
       lastLoadedSignature = signature;

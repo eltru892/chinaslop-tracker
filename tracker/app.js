@@ -17,6 +17,8 @@ if (window.location.hash === '#activity') window.history.replaceState(null, '', 
 getElement('daily').hidden = isHistoryPage || isEventsPage;
 getElement('weekly').hidden = isHistoryPage || isEventsPage;
 getElement('activity').hidden = !isHistoryPage;
+getElement('headerMainAccount').hidden = isHistoryPage;
+getElement('historyAccounts').hidden = !isHistoryPage;
 getElement('events').hidden = !isEventsPage;
 document.title = isEventsPage
   ? 'Events · Chinaslop Tracker'
@@ -136,7 +138,7 @@ async function loadState() {
     settings.render(state);
     setRefreshState(state.syncing, locked);
     showNotice(state.lastError ? `Refresh issue: ${state.lastError}` : '');
-    await history.load(state.latest);
+    await history.load(state.latest, state.profiles);
     void events.load();
   } catch (error) {
     setRefreshState(false);

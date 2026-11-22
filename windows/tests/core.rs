@@ -639,3 +639,91 @@ fn history_date_pages_keep_all_games_together_and_filter_accounts() {
     assert_eq!(weekly.len(), 4);
     assert!(store.read_periods("", false, 3, 1).unwrap().0.is_empty());
 }
+
+#[test]
+fn history_filters_each_game_before_paginating_dates() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = History::open(&directory.path().join("selected.sqlite")).unwrap();
+    let first = genshin();
+    let mut alternate = first.clone();
+    alternate.uid = "alternate".into();
+    let mut rail = first.clone();
+    rail.game = "hsr".into();
+    for day in 0..3 {
+        let snapshots = [first.clone(), alternate.clone(), rail.clone()]
+            .into_iter()
+            .map(|mut s| {
+                s.observed_at += Duration::days(day);
+                s
+            })
+            .collect::<Vec<_>>();
+        store.save(&snapshots).unwrap();
+    }
+    let selected = [
+        first.identity(),
+        rail.identity(),
+        String::new(),
+        String::new(),
+    ];
+    let (rows, total) = store.read_selected_periods(&selected, false, 0, 1).unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|(_, s)| s.identity() != alternate.identity())
+    );
+    let (older, _) = store.read_selected_periods(&selected, false, 1, 1).unwrap();
+    assert_eq!(older.len(), 2);
+    assert!(older[0].0 < rows[0].0);
+    let (all, _) = store
+        .read_selected_periods(&Default::default(), false, 0, 1)
+        .unwrap();
+    assert_eq!(all.len(), 3);
+    let (weekly, total) = store.read_selected_periods(&selected, true, 0, 3).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(weekly.len(), 2);
+}
+
+#[test]
+fn profile_history_groups_games_and_never_falls_back_to_other_profiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("profiles.sqlite");
+    let mut store = History::open(&path).unwrap();
+    let first = genshin();
+    let mut earlier = first.clone();
+    earlier.observed_at -= Duration::days(1);
+    store.save(&[earlier]).unwrap();
+    let mut rail = first.clone();
+    rail.game = "hsr".into();
+    store.save_for_profile(&[first.clone(), rail], "a").unwrap();
+    let mut second = first.clone();
+    second.uid = "second".into();
+    store.save_for_profile(&[second], "b").unwrap();
+    for weekly in [false, true] {
+        let (rows, _) = store.read_profile_periods("a", weekly, 0, 10).unwrap();
+        assert!(rows.iter().all(|(_, s)| s.uid == first.uid));
+        assert!(rows.iter().any(|(_, s)| s.game == "hsr"));
+        assert_eq!(
+            store
+                .read_profile_periods("b", weekly, 0, 10)
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .read_profile_periods("missing", weekly, 0, 10)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+    }
+    assert_eq!(store.read_profile_periods("a", false, 0, 10).unwrap().1, 2);
+    store
+        .save_for_profile(&[Snapshot::failure("genshin", "failed")], "a")
+        .unwrap();
+    drop(store);
+    let store = History::open(&path).unwrap();
+    assert_eq!(store.read_profile_periods("a", false, 0, 10).unwrap().1, 2);
+}

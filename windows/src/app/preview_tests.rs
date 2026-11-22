@@ -35,14 +35,22 @@ fn native_pages_render_at_wide_and_narrow_sizes() {
 fn export_native_previews() {
     let folder = std::env::var("TRACKER_PREVIEW_DIR").expect("Set a preview output folder");
     std::fs::create_dir_all(&folder).unwrap();
+    let requested = std::env::var("TRACKER_PREVIEW_PAGES").ok();
     for (name, page, tab, width) in [
         ("daily", Page::Daily, 0, 1440.0),
+        ("weekly-footer", Page::Weekly, 0, 1440.0),
         ("narrow", Page::Daily, 0, 480.0),
         ("history", Page::History, 0, 1440.0),
         ("events", Page::Events, 0, 1440.0),
         ("settings", Page::Settings, 0, 1440.0),
         ("appearance", Page::Settings, 1, 1440.0),
     ] {
+        if requested
+            .as_ref()
+            .is_some_and(|pages| !pages.split(',').any(|page| page == name))
+        {
+            continue;
+        }
         let ctx = egui::Context::default();
         let mut app = TrackerApp::with_context(&ctx, true);
         app.page = page;
@@ -176,4 +184,83 @@ fn rasterize(
         }
     }
     target
+}
+
+#[test]
+fn header_status_and_timers_share_the_same_edge() {
+    for width in [480.0, 1440.0] {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(width, 960.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| app.render_shell(ctx));
+        let output = ctx.run(input, |ctx| app.render_shell(ctx));
+        let text_rect = |prefix: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.job.text.starts_with(prefix)
+                    {
+                        Some(text.galley.rect.translate(text.pos.to_vec2()))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("Missing header label: {prefix}"))
+        };
+        let ready = text_rect("Ready");
+        let synced = text_rect("Synced");
+        let timer = text_rect("Next auto refresh");
+        assert!((synced.top() - timer.top()).abs() < 1.0);
+        if width > 1050.0 {
+            assert!(ready.bottom() < synced.top());
+            assert!(
+                (ready.right() - timer.right()).abs() < 1.0,
+                "ready={ready:?}, timer={timer:?}"
+            );
+        } else {
+            assert!((ready.center().y - synced.center().y).abs() < 2.0);
+            assert!(ready.right() < synced.left());
+        }
+    }
+}
+
+#[test]
+fn desktop_events_date_navigation_stays_in_filter_row() {
+    let ctx = egui::Context::default();
+    let mut app = TrackerApp::with_context(&ctx, true);
+    app.page = Page::Events;
+    app.load_events(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(1440.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let _ = ctx.run(input.clone(), |ctx| app.render_shell(ctx));
+    let output = ctx.run(input, |ctx| app.render_shell(ctx));
+    let rect = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && text.galley.job.text == label
+                {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    assert!((rect("Later").center().y - rect("Genshin Impact").center().y).abs() < 25.0);
 }

@@ -1,9 +1,12 @@
 mod appearance;
+mod check_dialog;
 mod dashboard;
 mod events;
+mod fonts;
 mod history;
 mod settings;
 mod shell;
+mod visual;
 mod widgets;
 use chinaslop_tracker_windows::{
     check_in::{self, CheckResult},
@@ -36,7 +39,9 @@ enum Message {
     Events(u64, String, bool, Result<Calendar>),
 }
 pub struct TrackerApp {
+    capture: Option<visual::Capture>,
     settings: Settings,
+    appearance_draft: appearance::Draft,
     vault: Option<Vault>,
     history: Option<History>,
     _lock: Option<std::fs::File>,
@@ -45,11 +50,13 @@ pub struct TrackerApp {
     demo: bool,
     page: Page,
     previous_page: Page,
+    scroll_to_weekly: bool,
     settings_tab: usize,
     custom_interval: bool,
     show_tokens: bool,
     snapshots: Vec<Snapshot>,
     checks: Vec<CheckResult>,
+    check_dialog_open: bool,
     status: String,
     busy: bool,
     tx: mpsc::Sender<Message>,
@@ -61,13 +68,9 @@ pub struct TrackerApp {
     credential_token: String,
     skport_token: String,
     delete_confirmation: bool,
-    history_account: String,
-    history_weekly: bool,
+    history_profile: String,
+    history_views: [history::Table; 2],
     history_size: usize,
-    history_page: usize,
-    history_rows: Vec<(String, Snapshot)>,
-    history_total: usize,
-    history_accounts: Vec<(String, String)>,
     events: Vec<Event>,
     event_game: String,
     event_region: String,
@@ -87,10 +90,17 @@ pub struct TrackerApp {
 }
 impl TrackerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::with_context(&cc.egui_ctx, std::env::args().any(|arg| arg == "--demo"))
+        let capture = visual::Capture::from_args();
+        let mut app = Self::with_context(
+            &cc.egui_ctx,
+            capture.is_some() || std::env::args().any(|arg| arg == "--demo"),
+        );
+        app.capture = capture;
+        app
     }
 
     fn with_context(ctx: &egui::Context, demo: bool) -> Self {
+        fonts::install(ctx);
         egui_extras::install_image_loaders(ctx);
         ctx.set_visuals(egui::Visuals::dark());
         let mut style = (*ctx.style()).clone();
@@ -161,6 +171,9 @@ impl TrackerApp {
             .cloned()
             .unwrap_or_else(|| "Ready".into());
         let mut app = Self {
+            capture: None,
+            appearance_draft: appearance::Draft::from_settings(&settings),
+            history_profile: settings.active_id.clone(),
             settings,
             vault,
             history,
@@ -170,11 +183,13 @@ impl TrackerApp {
             demo,
             page: if demo { Page::Daily } else { Page::Settings },
             previous_page: Page::Daily,
+            scroll_to_weekly: false,
             settings_tab: 0,
             custom_interval: false,
             show_tokens: true,
             snapshots: if demo { sample_snapshots() } else { vec![] },
             checks: vec![],
+            check_dialog_open: false,
             status,
             busy: false,
             tx,
@@ -186,13 +201,8 @@ impl TrackerApp {
             credential_token: String::new(),
             skport_token: String::new(),
             delete_confirmation: false,
-            history_account: String::new(),
-            history_weekly: false,
+            history_views: [history::Table::new(10), history::Table::new(3)],
             history_size: 10,
-            history_page: 0,
-            history_rows: vec![],
-            history_total: 0,
-            history_accounts: vec![],
             events: vec![],
             event_game: "genshin".into(),
             event_region: String::new(),
@@ -322,7 +332,7 @@ impl TrackerApp {
             ctx.request_repaint();
         });
     }
-    fn check_in(&mut self, ctx: &egui::Context) {
+    fn check_in(&mut self, ctx: &egui::Context, manual: bool) {
         if self.busy || self.demo || !self.locked_error.is_empty() {
             return;
         }
@@ -333,6 +343,8 @@ impl TrackerApp {
             return;
         };
         self.busy = true;
+        self.checks.clear();
+        self.check_dialog_open = manual;
         self.status = "Checking attendance…".into();
         self.next_check = Instant::now() + StdDuration::from_secs(1800);
         let tx = self.tx.clone();
@@ -443,7 +455,10 @@ impl TrackerApp {
                     if id != self.settings.active_id {
                         continue;
                     }
-                    let error = self.history.as_mut().and_then(|h| h.save(&snapshots).err());
+                    let error = self
+                        .history
+                        .as_mut()
+                        .and_then(|h| h.save_for_profile(&snapshots, &id).err());
                     let name = ["genshin", "endfield", "hsr", "zzz"].iter().find_map(|g| {
                         snapshots
                             .iter()
@@ -520,6 +535,7 @@ impl TrackerApp {
         self.refresh(ctx);
     }
     fn clear_drafts(&mut self) {
+        self.check_dialog_open = false;
         // Discard in-flight responses when saved connection details change.
         self.event_request += 1;
         self.event_loading = false;
@@ -532,63 +548,71 @@ impl TrackerApp {
         self.delete_confirmation = false;
     }
     fn reload_history(&mut self) {
-        if self.demo {
-            let weekly = self.history_weekly;
-            let account_filter = self.history_account.clone();
-            let days = if weekly { 7 } else { 1 };
-            self.history_total = 24;
-            self.history_accounts = sample_snapshots()
-                .iter()
-                .map(|s| {
-                    (
-                        s.identity(),
-                        format!("{} · {}", s.nickname, game_name(&s.game)),
-                    )
-                })
-                .collect();
-            self.history_rows = (self.history_page * self.history_size
-                ..((self.history_page + 1) * self.history_size).min(24))
-                .flat_map(|index| {
-                    sample_snapshots()
-                        .into_iter()
-                        .filter(|s| account_filter.is_empty() || s.identity() == account_filter)
-                        .map(move |mut s| {
-                            s.observed_at -= Duration::days(index as i64 * days);
+        if !self
+            .settings
+            .accounts
+            .iter()
+            .any(|account| account.id == self.history_profile)
+        {
+            self.history_profile = self.settings.active_id.clone();
+            for view in &mut self.history_views {
+                view.page = 0;
+            }
+        }
+        let profile_name = self
+            .settings
+            .accounts
+            .iter()
+            .find(|account| account.id == self.history_profile)
+            .map(|account| account.name.clone())
+            .unwrap_or_default();
+        for index in 0..2 {
+            let weekly = index == 1;
+            let table = &mut self.history_views[index];
+            if self.demo {
+                table.size = if self.capture.is_some() {
+                    3
+                } else {
+                    table.size
+                };
+                table.total = 24;
+                table.rows = (table.page * table.size..((table.page + 1) * table.size).min(24))
+                    .flat_map(|i| {
+                        let profile_name = profile_name.clone();
+                        sample_snapshots().into_iter().map(move |mut s| {
+                            s.nickname = profile_name.clone();
+                            s.observed_at -= Duration::days(i as i64 * if weekly { 7 } else { 1 });
                             (period(&s, weekly), s)
                         })
-                })
-                .collect();
-            return;
-        }
-        if let Some(history) = &self.history {
-            match history.read_periods(
-                &self.history_account,
-                self.history_weekly,
-                self.history_page,
-                self.history_size,
-            ) {
-                Ok((rows, total)) => {
-                    self.history_rows = rows;
-                    self.history_total = total;
+                    })
+                    .collect();
+            } else if let Some(history) = &self.history {
+                match history.read_profile_periods(
+                    &self.history_profile,
+                    weekly,
+                    table.page,
+                    table.size,
+                ) {
+                    Ok((rows, total)) => {
+                        table.rows = rows;
+                        table.total = total;
+                    }
+                    Err(error) => self.status = error,
                 }
-                Err(error) => self.status = error,
-            }
-            match history.accounts() {
-                Ok(accounts) => self.history_accounts = accounts,
-                Err(error) => self.status = error,
             }
         }
     }
 }
 impl eframe::App for TrackerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.prepare_capture(ctx);
         self.receive();
         if !self.demo && !self.busy && self.locked_error.is_empty() {
             if self.settings.active().is_some() {
                 if Instant::now() >= self.next_refresh {
                     self.refresh(ctx);
                 } else if self.settings.automatic_check_in && Instant::now() >= self.next_check {
-                    self.check_in(ctx);
+                    self.check_in(ctx, false);
                 }
             }
             if !self.event_loading
@@ -603,6 +627,8 @@ impl eframe::App for TrackerApp {
             ctx.request_repaint_after(StdDuration::from_millis(250));
         }
         self.render_shell(ctx);
+        self.show_check_dialog(ctx);
+        self.capture_frame(ctx);
     }
 }
 fn assets() -> PathBuf {
@@ -621,7 +647,7 @@ fn open_link(url: &str) {
     }
 }
 
-fn game_image(game: &str) -> egui::Image<'static> {
+fn game_image(ui: &egui::Ui, game: &str, side: f32) -> egui::Image<'static> {
     let (uri, bytes): (&str, &[u8]) = match game {
         "genshin" => (
             "bytes://genshin",
@@ -634,7 +660,7 @@ fn game_image(game: &str) -> egui::Image<'static> {
             include_bytes!("../assets/endfield-logo.png"),
         ),
     };
-    egui::Image::from_bytes(uri, bytes)
+    crate::artwork::ui_image(ui, uri, bytes, Vec2::splat(side))
 }
 fn week_label(period: &str) -> String {
     chrono::NaiveDate::parse_from_str(period, "%Y-%m-%d")
