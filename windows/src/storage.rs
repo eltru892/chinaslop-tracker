@@ -222,9 +222,8 @@ impl History {
         size: usize,
     ) -> Result<(Vec<(String, Snapshot)>, usize)> {
         let kind = if weekly { "weekly" } else { "daily" };
-        let size = size.clamp(1, 100);
         let filter = "kind=?1 AND (?2='' OR account NOT LIKE 'genshin:%' OR account=?2) AND (?3='' OR account NOT LIKE 'hsr:%' OR account=?3) AND (?4='' OR account NOT LIKE 'zzz:%' OR account=?4) AND (?5='' OR account NOT LIKE 'endfield:%' OR account=?5)";
-        let total = self
+        let total: usize = self
             .connection
             .query_row(
                 &format!("SELECT COUNT(DISTINCT period) FROM history WHERE {filter}"),
@@ -232,6 +231,12 @@ impl History {
                 |row| row.get(0),
             )
             .map_err(|_| "History count failed.")?;
+        // The native "All" option follows the web history selector.
+        let size = if size == usize::MAX {
+            total.max(1)
+        } else {
+            size.clamp(1, 100)
+        };
         let query = format!(
             "WITH selected AS (SELECT DISTINCT period FROM history WHERE {filter} ORDER BY period DESC LIMIT ?6 OFFSET ?7) SELECT period,payload FROM history WHERE {filter} AND period IN (SELECT period FROM selected) ORDER BY period DESC,account"
         );

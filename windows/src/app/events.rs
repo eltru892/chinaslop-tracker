@@ -207,7 +207,12 @@ impl TrackerApp {
                 ui.add_space(8.0);
                 let day_width = 56.0;
                 let total_width = day_width * 42.0;
-                egui::ScrollArea::horizontal()
+                egui::ScrollArea::both()
+                    .min_scrolled_height(
+                        (88.0 + entries.len() as f32 * 84.0)
+                            .min(ctx.content_rect().height() * 0.75),
+                    )
+                    .max_height(ctx.content_rect().height() * 0.75)
                     .id_salt("timeline")
                     .show(ui, |ui| {
                         let (rect, _) = ui.allocate_exact_size(
@@ -215,7 +220,7 @@ impl TrackerApp {
                             egui::Sense::hover(),
                         );
                         let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 8.0, Color32::from_rgb(34, 35, 52));
+                        painter.rect_filled(rect, 8.0, Color32::from_rgb(37, 42, 71));
                         for day in 0..42 {
                             let x = rect.left() + day as f32 * day_width;
                             painter.line_segment(
@@ -224,16 +229,6 @@ impl TrackerApp {
                                     egui::pos2(x, rect.bottom()),
                                 ],
                                 egui::Stroke::new(1.0_f32, Color32::from_white_alpha(14)),
-                            );
-                            painter.text(
-                                egui::pos2(x + 5.0, rect.top() + 10.0),
-                                egui::Align2::LEFT_TOP,
-                                (start + Duration::days(day))
-                                    .with_timezone(&offset)
-                                    .format("%a\n%d")
-                                    .to_string(),
-                                egui::FontId::proportional(14.0),
-                                Color32::LIGHT_GRAY,
                             );
                         }
                         for (i, event) in entries.iter().enumerate() {
@@ -340,15 +335,34 @@ impl TrackerApp {
                                 egui::FontId::new(15.0, fonts::bold()),
                                 Color32::from_rgb(15, 20, 30),
                             );
-                            painter.text(
-                                egui::pos2(bar.right() + 12.0, bar.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                format!("Ends in {}", duration(event.end - now)),
-                                egui::FontId::proportional(14.0),
-                                Color32::WHITE,
+                            let remaining = painter.layout_no_wrap(
+                                duration(event.end - now),
+                                egui::FontId::new(12.0, fonts::bold()),
+                                Color32::from_rgb(20, 25, 44),
                             );
-                            let response =
-                                ui.interact(bar, egui::Id::new(("event", i)), egui::Sense::click());
+                            let badge = egui::Rect::from_min_size(
+                                egui::pos2(bar.right() + 12.0, bar.center().y - 12.0),
+                                remaining.size() + Vec2::new(16.0, 6.0),
+                            );
+                            painter.rect_filled(badge, 12.0, Color32::from_rgb(226, 229, 238));
+                            painter.galley(
+                                badge.min + Vec2::new(8.0, 3.0),
+                                remaining,
+                                Color32::from_rgb(20, 25, 44),
+                            );
+                            // The sticky date header must not activate an event beneath it.
+                            let body = egui::Rect::from_min_max(
+                                egui::pos2(
+                                    ui.clip_rect().left(),
+                                    rect.top().max(ui.clip_rect().top()) + 87.0,
+                                ),
+                                ui.clip_rect().right_bottom(),
+                            );
+                            let response = ui.interact(
+                                bar.intersect(body),
+                                egui::Id::new(("event", i)),
+                                egui::Sense::click(),
+                            );
                             if response.clicked() {
                                 self.event_detail = Some((*event).clone());
                             }
@@ -360,11 +374,57 @@ impl TrackerApp {
                                 event.category
                             ));
                         }
+                        // Keep the calendar axis visible while scrolling a long event list.
+                        let axis_top = rect.top().max(ui.clip_rect().top());
+                        let axis = egui::Rect::from_min_size(
+                            egui::pos2(rect.left(), axis_top),
+                            Vec2::new(total_width, 87.0),
+                        );
+                        painter.rect_filled(axis, 0.0, Color32::from_rgb(37, 42, 71));
+                        for day in 0..42 {
+                            let date = (start + Duration::days(day)).with_timezone(&offset);
+                            let x = rect.left() + (day as f32 + 0.5) * day_width;
+                            if day == 0 || date.format("%d").to_string() == "01" {
+                                painter.text(
+                                    egui::pos2(x, axis_top + 8.0),
+                                    egui::Align2::CENTER_TOP,
+                                    date.format("%b").to_string(),
+                                    egui::FontId::new(12.0, fonts::bold()),
+                                    Color32::from_rgb(255, 191, 99),
+                                );
+                            }
+                            painter.text(
+                                egui::pos2(x, axis_top + 30.0),
+                                egui::Align2::CENTER_TOP,
+                                date.format("%a").to_string(),
+                                egui::FontId::proportional(11.0),
+                                Color32::from_rgb(159, 168, 202),
+                            );
+                            painter.text(
+                                egui::pos2(x, axis_top + 48.0),
+                                egui::Align2::CENTER_TOP,
+                                date.format("%-d").to_string(),
+                                egui::FontId::proportional(16.0),
+                                Color32::from_rgb(215, 219, 239),
+                            );
+                        }
                         let x =
                             rect.left() + (now - start).num_seconds() as f32 / 86400.0 * day_width;
                         painter.line_segment(
                             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
                             egui::Stroke::new(2.0_f32, Color32::WHITE),
+                        );
+                        let badge = egui::Rect::from_center_size(
+                            egui::pos2(x, axis_top + 76.0),
+                            Vec2::new(48.0, 20.0),
+                        );
+                        painter.rect_filled(badge, 8.0, Color32::from_rgb(237, 240, 255));
+                        painter.text(
+                            badge.center(),
+                            egui::Align2::CENTER_CENTER,
+                            now.with_timezone(&offset).format("%H:%M").to_string(),
+                            egui::FontId::new(10.0, fonts::bold()),
+                            Color32::from_rgb(37, 42, 71),
                         );
                     });
                 ui.add_space(12.0);
@@ -399,42 +459,83 @@ impl TrackerApp {
         let Some(event) = self.event_detail.clone() else {
             return;
         };
-        let mut open = true;
-        egui::Window::new(&event.name)
-            .id(egui::Id::new("event-details"))
-            .open(&mut open)
-            .default_width(600.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                if !event.image.is_empty() {
-                    ui.add(
-                        egui::Image::from_uri(&event.image)
-                            .max_width(ui.available_width())
-                            .max_height(320.0),
-                    );
-                }
-                let offset = chrono::FixedOffset::east_opt(
-                    server_offset(&self.event_game, &self.event_resolved_region).unwrap_or(8)
-                        * 3600,
-                )
-                .unwrap();
-                ui.label(format!(
-                    "{} Server · {}",
-                    server_name(&self.event_resolved_region),
-                    event.category
-                ));
-                ui.label(format!(
-                    "{} – {}",
-                    event.start.with_timezone(&offset).format("%b %d, %Y %H:%M"),
-                    event.end.with_timezone(&offset).format("%b %d, %Y %H:%M")
-                ));
-                ui.label(format!("Ends in {}", duration(event.end - Utc::now())));
-                if !event.source.is_empty() && ui.button("Official source").clicked() {
-                    open_link(&event.source);
-                }
+        let mut close = false;
+        let response = egui::Modal::new(egui::Id::new("event-details")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 64.0).clamp(200.0, 600.0));
+            ui.horizontal(|ui| {
+                close = ui.button("Close").clicked();
             });
-        if !open {
+            egui::ScrollArea::vertical()
+                .min_scrolled_height((ctx.content_rect().height() - 160.0).clamp(100.0, 600.0))
+                .max_height((ctx.content_rect().height() - 160.0).max(100.0))
+                .show(ui, |ui| {
+                    ui.heading(&event.name);
+                    if !event.image.is_empty() {
+                        ui.add(
+                            egui::Image::from_uri(&event.image)
+                                .max_width(ui.available_width())
+                                .max_height(320.0),
+                        );
+                    }
+                    let offset = chrono::FixedOffset::east_opt(
+                        server_offset(&self.event_game, &self.event_resolved_region).unwrap_or(8)
+                            * 3600,
+                    )
+                    .unwrap();
+                    ui.label(format!(
+                        "{} Server · {}",
+                        server_name(&self.event_resolved_region),
+                        event.category
+                    ));
+                    ui.label(format!(
+                        "{} – {}",
+                        event.start.with_timezone(&offset).format("%b %d, %Y %H:%M"),
+                        event.end.with_timezone(&offset).format("%b %d, %Y %H:%M")
+                    ));
+                    ui.label(format!("Ends in {}", duration(event.end - Utc::now())));
+                    if !event.source.is_empty() && ui.button("Official source").clicked() {
+                        open_link(&event.source);
+                    }
+                });
+        });
+        if close || response.should_close() {
             self.event_detail = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_details_close_on_escape_at_both_sizes() {
+        for width in [480.0, 1440.0] {
+            let ctx = egui::Context::default();
+            let mut app = TrackerApp::with_context(&ctx, true);
+            app.load_events(&ctx);
+            app.event_detail = app.events.first().cloned();
+            assert!(app.event_detail.is_some());
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, 900.0),
+                )),
+                ..Default::default()
+            };
+            for _ in 0..3 {
+                let _ = ctx.run(input.clone(), |ctx| app.event_details(ctx));
+            }
+            assert!(app.event_detail.is_some());
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(input, |ctx| app.event_details(ctx));
+            assert!(app.event_detail.is_none());
         }
     }
 }

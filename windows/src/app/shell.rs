@@ -116,9 +116,15 @@ impl TrackerApp {
                                             self.settings_page(ui, ctx)
                                         });
                                     ui.add_space(28.0);
-                                    self.dashboard(ui, false);
-                                    ui.add_space(35.0);
-                                    self.dashboard(ui, true);
+                                    match self.previous_page {
+                                        Page::History => self.history_page(ui),
+                                        Page::Events => self.events_page(ui, ctx),
+                                        _ => {
+                                            self.dashboard(ui, false);
+                                            ui.add_space(35.0);
+                                            self.dashboard(ui, true);
+                                        }
+                                    }
                                 } else {
                                     match self.page {
                                         Page::Daily | Page::Weekly => {
@@ -304,7 +310,9 @@ impl TrackerApp {
                     .max_rect(selector_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
                 |ui| {
-                    if self.page == Page::History {
+                    if self.page == Page::History
+                        || self.page == Page::Settings && self.previous_page == Page::History
+                    {
                         self.history_selector(ui);
                     } else {
                         self.account_selector(ui, ctx, "header-account");

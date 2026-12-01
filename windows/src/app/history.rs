@@ -47,6 +47,22 @@ impl TrackerApp {
         }
     }
     pub(super) fn history_page(&mut self, ui: &mut egui::Ui) {
+        // Choose the initial page size once, without overriding later user choices.
+        let defaults_id = egui::Id::new("history-responsive-defaults");
+        if !ui
+            .ctx()
+            .data(|data| data.get_temp::<bool>(defaults_id).unwrap_or(false))
+        {
+            if ui.ctx().content_rect().width() <= 700.0 {
+                for table in &mut self.history_views {
+                    table.size = 1;
+                    table.page = 0;
+                }
+                self.reload_history();
+            }
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(defaults_id, true));
+        }
         ui.spacing_mut().item_spacing.y = 9.0;
         ui.heading("History");
         ui.add_space(9.0);
@@ -68,13 +84,9 @@ impl TrackerApp {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.label(
-                        RichText::new(if weekly {
-                            "Weekly history"
-                        } else {
-                            "Daily history"
-                        })
-                        .size(12.0)
-                        .color(ui.visuals().weak_text_color()),
+                        RichText::new(if weekly { "Weekly" } else { "Daily" })
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
                     );
                     ui.painter().hline(
                         ui.cursor().left()..=ui.max_rect().right(),
@@ -86,11 +98,16 @@ impl TrackerApp {
             let old = (table.page, table.size);
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt(("entries", index))
-                    .selected_text(format!("{} entries", table.size))
+                    .selected_text(if table.size == usize::MAX {
+                        "All".into()
+                    } else {
+                        format!("{} entries", table.size)
+                    })
                     .show_ui(ui, |ui| {
-                        for size in [1, 3, 5, 10, 20, 50] {
+                        for size in [1, 3, 5, 10, 25] {
                             ui.selectable_value(&mut table.size, size, format!("{size} entries"));
                         }
+                        ui.selectable_value(&mut table.size, usize::MAX, "All");
                     });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     changed |= history_pager(ui, table);
@@ -100,125 +117,110 @@ impl TrackerApp {
                 table.page = 0;
                 changed = true;
             }
-            egui::ScrollArea::horizontal()
-                .id_salt(("history-table", index))
-                .show(ui, |ui| {
-                    let width = ui.available_width().max(900.0);
-                    let date_width = 124.0;
-                    let cell_width = (width - date_width) / 4.0;
-                    let fill = ui.visuals().panel_fill;
-                    egui::Frame::new()
-                        .fill(fill)
-                        .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(24)))
-                        .corner_radius(12)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.horizontal(|ui| {
-                                history_cell(ui, date_width, 44.0, |ui| {
-                                    ui.label(
-                                        RichText::new(if weekly { "Week" } else { "Date" })
-                                            .size(12.0)
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                });
-                                for game in GAMES {
-                                    history_cell(ui, cell_width, 44.0, |ui| {
-                                        ui.label(
-                                            RichText::new(game_name(game))
-                                                .size(12.0)
-                                                .family(fonts::semibold())
-                                                .color(game_color(game)),
-                                        );
-                                    });
-                                }
-                            });
-                            let mut start = 0;
-                            while start < table.rows.len() {
-                                let period = &table.rows[start].0;
-                                let end = table.rows[start..]
-                                    .iter()
-                                    .position(|row| row.0 != *period)
-                                    .map_or(table.rows.len(), |offset| start + offset);
-                                ui.painter().hline(
-                                    ui.cursor().left()..=ui.cursor().left() + width,
-                                    ui.cursor().top(),
-                                    egui::Stroke::new(1.0_f32, Color32::from_white_alpha(18)),
-                                );
-                                let height = if weekly { 88.0 } else { 116.0 };
+            if ui.ctx().content_rect().width() <= 700.0 {
+                history_cards(ui, table, weekly);
+            } else {
+                egui::ScrollArea::horizontal()
+                    .id_salt(("history-table", index))
+                    .show(ui, |ui| {
+                        let width = ui.available_width().max(900.0);
+                        let date_width = 124.0;
+                        let cell_width = (width - date_width) / 4.0;
+                        let fill = ui.visuals().panel_fill;
+                        egui::Frame::new()
+                            .fill(fill)
+                            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(24)))
+                            .corner_radius(12)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = Vec2::ZERO;
                                 ui.horizontal(|ui| {
-                                    history_cell(ui, date_width, height, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(if weekly {
-                                                    week_label(period)
-                                                } else {
-                                                    period.clone()
-                                                })
-                                                .size(12.0),
-                                            )
-                                            .wrap(),
+                                    history_cell(ui, date_width, 44.0, |ui| {
+                                        ui.label(
+                                            RichText::new(if weekly { "Week" } else { "Date" })
+                                                .size(12.0)
+                                                .color(ui.visuals().weak_text_color()),
                                         );
                                     });
                                     for game in GAMES {
-                                        history_cell(ui, cell_width, height, |ui| {
-                                            let snapshots: Vec<_> = table.rows[start..end]
-                                                .iter()
-                                                .map(|(_, s)| s)
-                                                .filter(|s| s.game == game)
-                                                .collect();
-                                            if snapshots.is_empty() {
-                                                ui.label(
-                                                    RichText::new("No record")
-                                                        .size(12.0)
-                                                        .color(ui.visuals().weak_text_color()),
-                                                );
-                                            }
-                                            for snapshot in snapshots {
-                                                for meter in if weekly {
-                                                    &snapshot.weekly
-                                                } else {
-                                                    &snapshot.daily
-                                                } {
-                                                    if meter.label == "Extra reward" {
-                                                        ui.label(
-                                                            RichText::new(if meter.complete() {
-                                                                "Reward claimed"
-                                                            } else {
-                                                                "Reward unclaimed"
-                                                            })
-                                                            .size(12.0)
-                                                            .color(ui.visuals().weak_text_color()),
-                                                        );
-                                                    } else {
-                                                        ui.label(
-                                                            RichText::new(&meter.label)
-                                                                .size(12.0)
-                                                                .color(
-                                                                    ui.visuals().weak_text_color(),
-                                                                ),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(meter.display())
-                                                                .size(13.0)
-                                                                .family(fonts::bold()),
-                                                        );
-                                                    }
-                                                }
-                                            }
+                                        history_cell(ui, cell_width, 44.0, |ui| {
+                                            ui.label(
+                                                RichText::new(game_name(game))
+                                                    .size(12.0)
+                                                    .family(fonts::semibold())
+                                                    .color(game_color(game)),
+                                            );
                                         });
                                     }
                                 });
-                                start = end;
-                            }
-                            if table.rows.is_empty() {
-                                ui.add_space(16.0);
-                                ui.label("No history for this selection.");
-                                ui.add_space(16.0);
-                            }
-                        });
+                                let mut start = 0;
+                                while start < table.rows.len() {
+                                    let period = &table.rows[start].0;
+                                    let end = table.rows[start..]
+                                        .iter()
+                                        .position(|row| row.0 != *period)
+                                        .map_or(table.rows.len(), |offset| start + offset);
+                                    ui.painter().hline(
+                                        ui.cursor().left()..=ui.cursor().left() + width,
+                                        ui.cursor().top(),
+                                        egui::Stroke::new(1.0_f32, Color32::from_white_alpha(18)),
+                                    );
+                                    let height = if weekly { 88.0 } else { 116.0 };
+                                    ui.horizontal(|ui| {
+                                        history_cell(ui, date_width, height, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(if weekly {
+                                                        week_label(period)
+                                                    } else {
+                                                        period.clone()
+                                                    })
+                                                    .size(12.0),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                        for game in GAMES {
+                                            history_cell(ui, cell_width, height, |ui| {
+                                                history_metrics(
+                                                    ui,
+                                                    &table.rows[start..end],
+                                                    game,
+                                                    weekly,
+                                                );
+                                            });
+                                        }
+                                    });
+                                    start = end;
+                                }
+                                if table.rows.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.label("No history for this selection.");
+                                    ui.add_space(16.0);
+                                }
+                            });
+                    });
+            }
+            ui.horizontal_wrapped(|ui| {
+                let offset = table.page * table.size;
+                let range = if table.total == 0 {
+                    "No entries".into()
+                } else {
+                    format!(
+                        "{}–{} of {} {}",
+                        offset + 1,
+                        offset.saturating_add(table.size).min(table.total),
+                        table.total,
+                        if weekly { "weeks" } else { "days" }
+                    )
+                };
+                ui.label(
+                    RichText::new(range)
+                        .size(12.0)
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    changed |= history_pager(ui, table);
                 });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                changed |= history_pager(ui, table);
             });
             if changed {
                 self.reload_history();
@@ -244,10 +246,10 @@ fn history_cell(ui: &mut egui::Ui, width: f32, height: f32, add: impl FnOnce(&mu
 fn history_pager(ui: &mut egui::Ui, table: &mut Table) -> bool {
     let mut changed = false;
     if ui
-        .add_enabled(
-            (table.page + 1) * table.size < table.total,
-            egui::Button::new("→"),
-        )
+        .add_enabled_ui((table.page + 1) * table.size < table.total, |ui| {
+            history_arrow(ui, true)
+        })
+        .inner
         .clicked()
     {
         table.page += 1;
@@ -263,11 +265,130 @@ fn history_pager(ui: &mut egui::Ui, table: &mut Table) -> bool {
         .color(ui.visuals().weak_text_color()),
     );
     if ui
-        .add_enabled(table.page > 0, egui::Button::new("←"))
+        .add_enabled_ui(table.page > 0, |ui| history_arrow(ui, false))
+        .inner
         .clicked()
     {
         table.page -= 1;
         changed = true;
     }
     changed
+}
+
+/// Share the same labels and values between the desktop table and narrow cards.
+fn history_metrics(ui: &mut egui::Ui, rows: &[(String, Snapshot)], game: &str, weekly: bool) {
+    let snapshots: Vec<_> = rows
+        .iter()
+        .map(|(_, snapshot)| snapshot)
+        .filter(|snapshot| snapshot.game == game)
+        .collect();
+    if snapshots.is_empty() {
+        ui.label("No record");
+    }
+    for snapshot in snapshots {
+        if !snapshot.error.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &snapshot.error);
+        }
+        let tasks = if weekly {
+            &snapshot.weekly
+        } else {
+            &snapshot.daily
+        };
+        for meter in tasks.iter().filter(|meter| meter.label != "Extra reward") {
+            ui.label(
+                RichText::new(&meter.label)
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+            let mut value = meter.display();
+            if !weekly
+                && game == "genshin"
+                && let Some(reward) = tasks.iter().find(|meter| meter.label == "Extra reward")
+            {
+                value.push_str(match reward.current {
+                    Some(v) if v >= 1.0 => " · ✓ Claimed",
+                    Some(_) => " · Unclaimed",
+                    None => " · Reward unknown",
+                });
+            }
+            ui.label(RichText::new(value).size(13.0).family(fonts::bold()));
+        }
+    }
+}
+
+fn history_cards(ui: &mut egui::Ui, table: &Table, weekly: bool) {
+    if table.rows.is_empty() {
+        ui.label("No history for this selection.");
+    }
+    let mut start = 0;
+    while start < table.rows.len() {
+        let period = &table.rows[start].0;
+        let end = table.rows[start..]
+            .iter()
+            .position(|row| row.0 != *period)
+            .map_or(table.rows.len(), |offset| start + offset);
+        egui::Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(24)))
+            .corner_radius(12)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(if weekly {
+                        week_label(period)
+                    } else {
+                        period.clone()
+                    })
+                    .strong(),
+                );
+                ui.separator();
+                for game in GAMES {
+                    egui::Frame::new()
+                        .fill(ui.visuals().extreme_bg_color)
+                        .corner_radius(7)
+                        .inner_margin(14)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(game_name(game))
+                                    .size(14.0)
+                                    .color(game_color(game))
+                                    .strong(),
+                            );
+                            history_metrics(ui, &table.rows[start..end], game, weekly);
+                        });
+                }
+            });
+        ui.add_space(16.0);
+        start = end;
+    }
+}
+
+/// Draw arrows instead of relying on symbols missing from some system fonts.
+fn history_arrow(ui: &mut egui::Ui, next: bool) -> egui::Response {
+    let response = ui.add(egui::Button::new("").min_size(Vec2::new(36.0, 34.0)));
+    let center = response.rect.center();
+    let direction = if next { 1.0 } else { -1.0 };
+    let tip = center + Vec2::new(6.0 * direction, 0.0);
+    let stroke = egui::Stroke::new(1.5_f32, ui.style().interact(&response).fg_stroke.color);
+    ui.painter()
+        .line_segment([center - Vec2::new(6.0 * direction, 0.0), tip], stroke);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            tip + Vec2::new(-5.0 * direction, -5.0),
+            tip,
+            tip + Vec2::new(-5.0 * direction, 5.0),
+        ],
+        stroke,
+    ));
+    let label = if next {
+        "Next history page"
+    } else {
+        "Previous history page"
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    response.on_hover_text(label)
 }

@@ -141,7 +141,7 @@ impl TrackerApp {
                         let label_width = (ui.available_width() - value_width - reward_width - ui.spacing().item_spacing.x).max(20.0);
                         ui.allocate_ui_with_layout(Vec2::new(label_width, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.set_min_width(label_width);
-                            ui.add(egui::Label::new(RichText::new(&meter.label).size(13.0).color(Color32::from_rgb(194, 203, 224))).wrap());
+                            ui.add(egui::Label::new(RichText::new(&meter.label).size(13.0).color(ui.visuals().weak_text_color())).wrap());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if let (Some(reward), Some(label)) = (reward, reward_label) {

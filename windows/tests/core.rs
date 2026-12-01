@@ -727,3 +727,22 @@ fn profile_history_groups_games_and_never_falls_back_to_other_profiles() {
     let store = History::open(&path).unwrap();
     assert_eq!(store.read_profile_periods("a", false, 0, 10).unwrap().1, 2);
 }
+
+#[test]
+fn all_history_entries_are_not_capped_at_one_hundred() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = History::open(&directory.path().join("all.sqlite")).unwrap();
+    for day in 0..120 {
+        let mut snapshot = genshin();
+        snapshot.observed_at -= Duration::days(day);
+        store.save_for_profile(&[snapshot], "sample").unwrap();
+    }
+    let (rows, total) = store
+        .read_profile_periods("sample", false, 0, usize::MAX)
+        .unwrap();
+    assert_eq!(total, 120);
+    assert_eq!(rows.len(), total);
+    let (page, _) = store.read_profile_periods("sample", false, 1, 25).unwrap();
+    assert_eq!(page.len(), 25);
+    assert_eq!(page[0].0, rows[25].0);
+}

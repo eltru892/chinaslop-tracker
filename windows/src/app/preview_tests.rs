@@ -4,16 +4,19 @@ use super::*;
 #[test]
 fn native_pages_render_at_wide_and_narrow_sizes() {
     for width in [480.0, 900.0, 1440.0] {
-        for page in [
-            Page::Daily,
-            Page::Weekly,
-            Page::History,
-            Page::Events,
-            Page::Settings,
+        for (page, tab) in [
+            (Page::Daily, 0),
+            (Page::Weekly, 0),
+            (Page::History, 0),
+            (Page::Events, 0),
+            (Page::Settings, 0),
+            (Page::Settings, 1),
+            (Page::Settings, 2),
         ] {
             let ctx = egui::Context::default();
             let mut app = TrackerApp::with_context(&ctx, true);
             app.page = page;
+            app.settings_tab = tab;
             app.reload_history();
             app.load_events(&ctx);
             let input = egui::RawInput {
@@ -41,7 +44,10 @@ fn export_native_previews() {
         ("weekly-footer", Page::Weekly, 0, 1440.0),
         ("narrow", Page::Daily, 0, 480.0),
         ("history", Page::History, 0, 1440.0),
+        ("history-narrow", Page::History, 0, 480.0),
+        ("security", Page::Settings, 2, 1440.0),
         ("events", Page::Events, 0, 1440.0),
+        ("event-details", Page::Events, 0, 1440.0),
         ("settings", Page::Settings, 0, 1440.0),
         ("appearance", Page::Settings, 1, 1440.0),
     ] {
@@ -55,9 +61,15 @@ fn export_native_previews() {
         let mut app = TrackerApp::with_context(&ctx, true);
         app.page = page;
         app.settings_tab = tab;
-        app.history_size = 3;
+        app.scroll_to_weekly = page == Page::Weekly;
+        for table in &mut app.history_views {
+            table.size = 3;
+        }
         app.reload_history();
         app.load_events(&ctx);
+        if name == "event-details" {
+            app.event_detail = app.events.first().cloned();
+        }
         let mut textures = std::collections::HashMap::new();
         for frame in 0..40 {
             let output = ctx.run(
@@ -263,4 +275,67 @@ fn desktop_events_date_navigation_stays_in_filter_row() {
             .unwrap()
     };
     assert!((rect("Later").center().y - rect("Genshin Impact").center().y).abs() < 25.0);
+}
+
+#[test]
+fn history_defaults_follow_window_width_without_resetting_user_selection() {
+    for width in [480.0, 1440.0] {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        app.page = Page::History;
+        app.reload_history();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(width, 1000.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| app.render_shell(ctx));
+        assert_eq!(
+            app.history_views[0].size,
+            if width <= 700.0 { 1 } else { 10 }
+        );
+        assert_eq!(
+            app.history_views[1].size,
+            if width <= 700.0 { 1 } else { 3 }
+        );
+        app.history_views[0].size = 5;
+        let _ = ctx.run(input, |ctx| app.render_shell(ctx));
+        assert_eq!(app.history_views[0].size, 5);
+    }
+}
+
+#[test]
+fn event_timeline_keeps_its_first_event_visible() {
+    for width in [480.0, 1440.0] {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        app.page = Page::Events;
+        app.load_events(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(width, 1000.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = None;
+        for _ in 0..3 {
+            output = Some(ctx.run(input.clone(), |ctx| app.render_shell(ctx)));
+        }
+        assert!(
+            output.unwrap().shapes.iter().any(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    text.galley.job.text == "Sample limited event"
+                        && shape
+                            .clip_rect
+                            .intersects(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                } else {
+                    false
+                }
+            }),
+            "First event is hidden at width {width}"
+        );
+    }
 }

@@ -104,7 +104,32 @@ pub(super) fn progress_track(ui: &mut egui::Ui, meter: &Meter, color: Color32) {
     if meter.fraction() > 0.0 {
         let fill =
             egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * meter.fraction(), 6.0));
-        ui.painter().rect_filled(fill, 4.0, color);
+        // A rounded gradient uses native geometry, matching the web progress fill.
+        let radius = (fill.width() / 2.0).min(3.0);
+        let mut mesh = egui::Mesh::default();
+        let shade = |x: f32| color.gamma_multiply(0.55 + 0.45 * ((x - fill.left()) / fill.width()));
+        mesh.colored_vertex(fill.center(), shade(fill.center().x));
+        for (center, start) in [
+            (
+                egui::pos2(fill.right() - radius, fill.center().y),
+                -std::f32::consts::FRAC_PI_2,
+            ),
+            (
+                egui::pos2(fill.left() + radius, fill.center().y),
+                std::f32::consts::FRAC_PI_2,
+            ),
+        ] {
+            for step in 0..=12 {
+                let angle = start + std::f32::consts::PI * step as f32 / 12.0;
+                let position = center + Vec2::new(angle.cos() * radius, angle.sin() * 3.0);
+                mesh.colored_vertex(position, shade(position.x));
+            }
+        }
+        let count = mesh.vertices.len() as u32 - 1;
+        for index in 1..=count {
+            mesh.add_triangle(0, index, index % count + 1);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
     }
     response.on_hover_text(format!("{}: {}", meter.label, meter.display()));
 }
