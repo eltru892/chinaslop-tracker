@@ -2,10 +2,11 @@
 mod app;
 mod artwork;
 fn main() -> eframe::Result {
-    let icon = artwork::window_icon(32);
+    let icon = artwork::window_icon(256);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(icon)
+            .with_decorations(!cfg!(target_os = "windows"))
             .with_inner_size([1440.0, 960.0])
             .with_min_inner_size([480.0, 560.0]),
         ..Default::default()

@@ -8,6 +8,7 @@ mod settings;
 mod shell;
 mod visual;
 mod widgets;
+mod window_chrome;
 use chinaslop_tracker_windows::{
     check_in::{self, CheckResult},
     events::{self as event_feed, Calendar},

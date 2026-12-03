@@ -6,7 +6,7 @@ pub(super) struct Capture {
     frames: usize,
     requested: bool,
 }
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 16] = [
     "daily",
     "weekly",
     "events",
@@ -15,6 +15,7 @@ const PAGES: [&str; 15] = [
     "appearance",
     "security",
     "appearance-slider",
+    "appearance-gallery",
     "daily-bottom",
     "history-bottom",
     "accounts-bottom",
@@ -24,12 +25,17 @@ const PAGES: [&str; 15] = [
     "check-in-results",
 ];
 impl Capture {
+    pub(super) fn gallery_open(&self) -> bool {
+        PAGES[self.stage % PAGES.len()] == "appearance-gallery"
+    }
     pub(super) fn scroll_offset(&self) -> Option<f32> {
         if PAGES[self.stage % PAGES.len()] == "weekly" {
             return None;
         }
         (self.frames < 2).then(|| {
-            if PAGES[self.stage % PAGES.len()].ends_with("-bottom") {
+            if self.gallery_open() {
+                360.0
+            } else if PAGES[self.stage % PAGES.len()].ends_with("-bottom") {
                 100000.0
             } else {
                 0.0
@@ -97,7 +103,7 @@ impl TrackerApp {
         }
         self.scroll_to_weekly = page == "weekly";
         self.settings_tab = match page {
-            "appearance" | "appearance-slider" => 1,
+            "appearance" | "appearance-slider" | "appearance-gallery" => 1,
             "security" => 2,
             _ => 0,
         };

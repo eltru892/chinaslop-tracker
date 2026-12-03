@@ -9,11 +9,18 @@ use std::{
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let source = fs::read(root.join("logo.png"))?;
-    let sizes = [16_u32, 20, 24, 32, 40, 48, 64, 128, 256];
+    let sizes = [16_u32, 20, 24, 32, 40, 48, 64, 96, 128, 192, 256];
     let mut frames = Vec::new();
+    let preview = Path::new(env!("CARGO_MANIFEST_DIR")).join("artifacts/icon-preview");
+    fs::create_dir_all(&preview)?;
     for size in sizes {
-        let image = artwork::raster(&source, [size, size], true);
+        let image = artwork::app_icon(size);
+        assert_eq!(image.dimensions(), (size, size));
+        assert_eq!(image.get_pixel(0, 0)[3], 0);
+        assert!(
+            image.pixels().filter(|pixel| pixel[3] > 200).count() > (size * size * 8 / 10) as usize
+        );
+        image.save(preview.join(format!("icon-{size}.png")))?;
         if size == 256 {
             image.save(root.join("app-icon.png"))?;
         }

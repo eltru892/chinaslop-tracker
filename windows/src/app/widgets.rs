@@ -171,7 +171,7 @@ pub(super) fn tab_button(
     response
 }
 
-/// Web navigation uses a 49-point row with an underline, not a segmented button.
+/// Web navigation uses a compact 41-point row with an underline, not a segmented button.
 pub(super) fn navigation_tab(
     ui: &mut egui::Ui,
     label: &str,
@@ -185,7 +185,7 @@ pub(super) fn navigation_tab(
         color,
     );
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x + 24.0, 49.0),
+        Vec2::new(galley.size().x + 24.0, 41.0),
         egui::Sense::click(),
     );
     paint_icon(

@@ -71,7 +71,7 @@ impl TrackerApp {
             .fill(ui.visuals().extreme_bg_color)
             .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(25)))
             .corner_radius(12)
-            .inner_margin(if ui.available_width() < 700.0 { 1 } else { 4 })
+            .inner_margin(if ui.available_width() < 480.0 { 10 } else { 14 })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 egui::CollapsingHeader::new(
@@ -84,7 +84,13 @@ impl TrackerApp {
                 )
                 .id_salt("endfield-gallery")
                 .default_open(false)
-                .show(ui, |ui| self.background_gallery(ui, ctx));
+                .open(
+                    self.capture
+                        .as_ref()
+                        .filter(|capture| capture.gallery_open())
+                        .map(|_| true),
+                )
+                .show_unindented(ui, |ui| self.background_gallery(ui, ctx));
             });
         ui.add_space(18.0);
         if ui.available_width() >= 700.0 {
@@ -202,6 +208,7 @@ impl TrackerApp {
         );
     }
     fn background_gallery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(18.0);
         ui.label("Find an operator");
         ui.add_space(6.0);
         ui.add(
@@ -224,11 +231,28 @@ impl TrackerApp {
                     .contains(&query)
             })
             .collect();
-        let column_count = ((ui.available_width() / 150.0) as usize).max(1);
+        let compact = ctx.content_rect().width() <= 500.0;
+        let gallery_height = if compact { 400.0 } else { 480.0 };
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical()
             .id_salt("background-picker")
-            .max_height(300.0)
+            .min_scrolled_height(gallery_height)
+            .max_height(gallery_height)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
+                let gap = if compact { 8.0 } else { 12.0 };
+                ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                let column_count = if compact {
+                    2
+                } else {
+                    ((ui.available_width() + gap) / (170.0 + gap))
+                        .floor()
+                        .max(1.0) as usize
+                };
+                let card_width = ((ui.available_width() - gap * (column_count - 1) as f32)
+                    / column_count as f32)
+                    .max(1.0);
+                let image_size = Vec2::new(card_width, card_width / 2.0);
                 for row in matches.chunks(column_count) {
                     ui.horizontal(|ui| {
                         for item in row {
@@ -242,7 +266,7 @@ impl TrackerApp {
                                 assets().join(file)
                             };
                             ui.allocate_ui_with_layout(
-                                Vec2::new(140.0, 112.0),
+                                Vec2::new(card_width, image_size.y + 32.0),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     if let Ok(url) = reqwest::Url::from_file_path(path) {
@@ -255,7 +279,7 @@ impl TrackerApp {
                                                     image.size[0] as f32,
                                                     image.size[1] as f32,
                                                 ),
-                                                Vec2::new(140.0, 80.0),
+                                                image_size,
                                             ),
                                             _ => egui::Rect::from_min_max(
                                                 egui::Pos2::ZERO,
@@ -267,7 +291,7 @@ impl TrackerApp {
                                                 egui::Image::from_uri(uri)
                                                     .uv(uv)
                                                     .maintain_aspect_ratio(false)
-                                                    .fit_to_exact_size(Vec2::new(140.0, 80.0))
+                                                    .fit_to_exact_size(image_size)
                                                     .corner_radius(8)
                                                     .sense(egui::Sense::click()),
                                             )

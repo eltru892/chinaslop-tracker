@@ -153,7 +153,7 @@ footer {
 }
 .topbar {
   position: relative;
-  padding: 42px 32px 4px;
+  padding: 42px 32px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -263,7 +263,7 @@ h1 {
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
-  padding: 15px 2px 17px;
+  padding: 7px 2px 17px;
   position: relative;
 }
 .navlinks a:hover {
@@ -901,7 +901,7 @@ footer {
 }
 @media (max-width: 500px) {
   .topbar {
-    padding: 26px 20px 4px;
+    padding: 26px 20px 0;
   }
   .dashboardnav {
     padding: 0 20px;

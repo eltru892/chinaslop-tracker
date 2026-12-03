@@ -109,8 +109,42 @@ pub fn ui_image(ui: &egui::Ui, name: &str, bytes: &[u8], size: egui::Vec2) -> eg
     egui::Image::new((texture.id(), size)).fit_to_exact_size(size)
 }
 
+/// A face-focused application badge remains readable at taskbar sizes.
+pub fn app_icon(pixels: u32) -> RgbaImage {
+    let source = image::load_from_memory(include_bytes!("../assets/logo.png"))
+        .expect("Valid bundled logo")
+        .to_rgba8();
+    let side = (source.height() as f32 * 0.78).round() as u32;
+    let left = (source.width() as f32 * 0.20).round() as u32;
+    let top = source.height() - side;
+    let cropped = imageops::crop_imm(&source, left, top, side, side).to_image();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    cropped
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .expect("Encode icon crop");
+    let foreground = raster(encoded.get_ref(), [pixels, pixels], false);
+    let mut badge = RgbaImage::new(pixels, pixels);
+    let radius = (pixels as f32 * 0.18).max(3.0);
+    for (x, y, target) in badge.enumerate_pixels_mut() {
+        let px = x as f32 + 0.5;
+        let py = y as f32 + 0.5;
+        let cx = px.clamp(radius, pixels as f32 - radius);
+        let cy = py.clamp(radius, pixels as f32 - radius);
+        let coverage =
+            (radius + 0.5 - ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()).clamp(0.0, 1.0);
+        let source = foreground.get_pixel(x, y);
+        let alpha = source[3] as f32 / 255.0;
+        for (channel, background) in [21.0, 27.0, 42.0].iter().enumerate() {
+            target[channel] =
+                (source[channel] as f32 * alpha + background * (1.0 - alpha)).round() as u8;
+        }
+        target[3] = (coverage * 255.0).round() as u8;
+    }
+    badge
+}
+
 pub fn window_icon(pixels: u32) -> egui::IconData {
-    let image = raster(include_bytes!("../assets/logo.png"), [pixels, pixels], true);
+    let image = app_icon(pixels);
     egui::IconData {
         rgba: image.into_raw(),
         width: pixels,
@@ -124,7 +158,7 @@ mod tests {
     #[test]
     fn icon_frames_have_exact_pixel_sizes_and_transparent_corners() {
         for size in [16, 28, 32, 56, 84, 112, 256] {
-            let image = raster(include_bytes!("../assets/logo.png"), [size, size], true);
+            let image = app_icon(size);
             assert_eq!(image.dimensions(), (size, size));
             assert_eq!(image.get_pixel(0, 0)[3], 0);
             assert!(image.pixels().any(|pixel| pixel[3] == 255));

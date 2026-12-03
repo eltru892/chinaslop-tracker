@@ -3,14 +3,6 @@ use super::{widgets::*, *};
 
 impl TrackerApp {
     pub(super) fn render_shell(&mut self, ctx: &egui::Context) {
-        let icon_pixels = (32.0 * ctx.pixels_per_point()).round().clamp(16.0, 256.0) as u32;
-        let icon_key = egui::Id::new("window-icon-dpi");
-        if ctx.data(|data| data.get_temp::<u32>(icon_key)) != Some(icon_pixels) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(
-                crate::artwork::window_icon(icon_pixels),
-            ))));
-            ctx.data_mut(|data| data.insert_temp(icon_key, icon_pixels));
-        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ctx.style().visuals.window_fill))
             .show(ctx, |ui| {
@@ -94,7 +86,7 @@ impl TrackerApp {
                                 ui.set_width(ui.available_width().min(1376.0));
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 self.header(ui, ctx);
-                                ui.add_space(4.0);
+
                                 self.navigation(ui, ctx);
                                 ui.add_space(32.0);
                                 if !self.locked_error.is_empty() {
@@ -155,13 +147,14 @@ impl TrackerApp {
                             });
                     });
                 });
+                self.window_chrome(ui, ctx);
             });
     }
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if ui.available_width() > 986.0 {
             let rect = ui
-                .allocate_exact_size(Vec2::new(ui.available_width(), 163.0), egui::Sense::hover())
+                .allocate_exact_size(Vec2::new(ui.available_width(), 151.0), egui::Sense::hover())
                 .0;
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -170,7 +163,7 @@ impl TrackerApp {
             );
             let actions = egui::Rect::from_min_size(
                 egui::pos2(rect.right() - 360.0, rect.top() + 6.0),
-                Vec2::new(360.0, 157.0),
+                Vec2::new(360.0, 145.0),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(actions), |ui| {
                 self.header_actions(ui, ctx)
@@ -184,7 +177,7 @@ impl TrackerApp {
     }
 
     fn brand(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        let brand = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if ui.ctx().content_rect().width() <= 500.0 {
                 12.0
             } else {
@@ -219,6 +212,14 @@ impl TrackerApp {
                 ui.label(RichText::new("SAMPLE").size(11.0).color(self.accent));
             }
         });
+        if cfg!(target_os = "windows") {
+            let drag = ui.interact(
+                brand.response.rect,
+                ui.id().with("brand-drag"),
+                egui::Sense::click_and_drag(),
+            );
+            window_chrome::drag_window(ui.ctx(), &drag);
+        }
     }
 
     fn header_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
