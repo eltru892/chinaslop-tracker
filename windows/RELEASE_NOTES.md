@@ -1,21 +1,16 @@
-## Native Windows app
+## What's new in v1.1.1
 
-A standalone Windows x64 tracker built with Rust and egui. No Node.js installation or local web server is required.
-
-- Daily and weekly progress for Genshin Impact, Honkai: Star Rail, Zenless Zone Zero, and Arknights: Endfield.
-- Saved account profiles, encrypted connections, and SQLite history.
-- Resource recovery and server reset timers.
-- Event, banner, and challenge timelines with server selection, official artwork, and event details.
-- Calendar-first loading, background artwork discovery, and smaller HoYoLAB thumbnails.
-- Manual check-in, optional automatic check-in while running, and configurable refresh intervals.
-- Bundled backgrounds, custom images, and matching appearance colors.
+- **Saved appearance survives demo-mode restarts.** The palette, background image, overlay, and custom color are kept in a separate demo preferences file.
+- **Background-derived palettes are closer to the web tracker.** The native app uses the web app's dominant-color sampling rules.
+- **Windows layout improvements.** Daily and Weekly cards have clearer progress bars, the Events timeline keeps its date header visible, and History adapts to narrower windows.
+- **Desktop polish.** Updated window controls, dialogs, background gallery, and app icon.
 
 ## Download and run
 
 Download the **Windows x64 ZIP**, extract the entire folder, and open **Chinaslop Tracker.exe**. Keep the **assets** folder beside the executable. `SHA256SUMS.txt` contains the archive checksum.
 
-This is a portable, unsigned build, not an installer. Windows may show an unknown publisher warning. It uses separate local storage from previous apps; reconnect accounts in Settings. Existing history is not automatically imported.
+This portable, unsigned build runs on Windows x64. Windows may show an unknown publisher warning. The native app stores its settings and history in your Windows user profile.
 
-Validation includes Windows automated tests, compilation, package checks, and launching the packaged native window with sample data. Live account behavior and visual appearance have not been fully tested on a physical Windows PC.
+Validation includes automated tests on Windows and a startup smoke test of the packaged app with synthetic data.
 
-This release contains the Windows app only; no new Android APK is included.
+This release contains the native Windows app.

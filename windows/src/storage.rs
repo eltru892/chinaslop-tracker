@@ -34,20 +34,24 @@ impl Vault {
         let key = master_key(!self.root.join("settings.enc").exists())?;
         let clear = serde_json::to_vec(settings).map_err(|_| "Could not serialize settings.")?;
         let encrypted = encrypt(&key, &clear)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(&self.root)
-            .map_err(|_| "Could not create temporary settings file.")?;
-        temporary
-            .write_all(&encrypted)
-            .map_err(|_| "Could not write settings.")?;
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(|_| "Could not flush settings.")?;
-        temporary
-            .persist(self.root.join("settings.enc"))
-            .map_err(|_| "Could not replace settings. Previous file retained.")?;
-        Ok(())
+        write_settings_file(&self.root, "settings.enc", &encrypted)
     }
+}
+
+pub fn write_settings_file(directory: &Path, name: &str, contents: &[u8]) -> Result<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|_| "Could not create temporary settings file.")?;
+    temporary
+        .write_all(contents)
+        .map_err(|_| "Could not write settings.")?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|_| "Could not flush settings.")?;
+    temporary
+        .persist(directory.join(name))
+        .map_err(|_| "Could not replace settings. Previous file retained.")?;
+    Ok(())
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn master_key(create: bool) -> Result<[u8; 32]> {

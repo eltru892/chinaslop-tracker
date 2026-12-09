@@ -1,6 +1,12 @@
 use super::{widgets::*, *};
+use chinaslop_tracker_windows::storage::write_settings_file;
+use image::GenericImageView;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, PartialEq)]
+const DEMO_APPEARANCE_FILE: &str = "appearance.json";
+const PALETTE_SAMPLE_SIZE: u32 = 64;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) struct Draft {
     pub palette: usize,
     pub background: String,
@@ -16,8 +22,61 @@ impl Draft {
             color: settings.appearance_color,
         }
     }
+
+    fn apply_to(&self, settings: &mut Settings) {
+        settings.palette = self.palette;
+        settings.background.clone_from(&self.background);
+        settings.background_dim = self.dim;
+        settings.appearance_color = self.color;
+    }
 }
 impl TrackerApp {
+    pub(super) fn load_demo_appearance(&mut self, ctx: &egui::Context, directory: PathBuf) {
+        let saved = std::fs::read(directory.join(DEMO_APPEARANCE_FILE));
+        self.demo_appearance_dir = Some(directory);
+        match saved {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(draft) => {
+                    self.appearance_draft = draft;
+                    self.load_background(ctx);
+                }
+                Err(_) => self.status = "Saved demo appearance is unreadable.".into(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => self.status = "Could not read saved demo appearance.".into(),
+        }
+    }
+
+    fn save_appearance(&mut self) {
+        if self.demo {
+            self.status = match self.write_demo_appearance() {
+                Ok(()) => "Appearance saved".into(),
+                Err(error) => error,
+            };
+            return;
+        }
+
+        let previous = Draft::from_settings(&self.settings);
+        self.appearance_draft.apply_to(&mut self.settings);
+        if self.save() {
+            self.status = "Appearance saved".into();
+        } else {
+            previous.apply_to(&mut self.settings);
+        }
+    }
+
+    fn write_demo_appearance(&self) -> Result<()> {
+        let directory = self
+            .demo_appearance_dir
+            .as_ref()
+            .ok_or("Demo appearance storage is unavailable.")?;
+        std::fs::create_dir_all(directory)
+            .map_err(|_| "Could not create demo appearance storage.")?;
+        let bytes = serde_json::to_vec(&self.appearance_draft)
+            .map_err(|_| "Could not serialize demo appearance.")?;
+        write_settings_file(directory, DEMO_APPEARANCE_FILE, &bytes)
+    }
+
     pub(super) fn appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(RichText::new("Appearance").size(18.0).family(fonts::bold()));
         ui.add_space(7.0);
@@ -106,13 +165,7 @@ impl TrackerApp {
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
             if primary_button(ui, "Save appearance", self.accent).clicked() {
-                self.settings.palette = self.appearance_draft.palette;
-                self.settings.background = self.appearance_draft.background.clone();
-                self.settings.background_dim = self.appearance_draft.dim;
-                self.settings.appearance_color = self.appearance_draft.color;
-                if self.save() {
-                    self.status = "Appearance saved".into();
-                }
+                self.save_appearance();
             }
             if ui
                 .add_enabled(
@@ -327,7 +380,7 @@ impl TrackerApp {
     pub(super) fn load_background(&mut self, ctx: &egui::Context) {
         self.background_key = self.appearance_draft.background.clone();
         self.background = None;
-        self.accent = Color32::from_rgb(178, 159, 234);
+        let mut image_color = Settings::default().appearance_color;
         if !self.appearance_draft.background.is_empty() {
             let path = if let Some(file) = self.appearance_draft.background.strip_prefix("asset:") {
                 assets().join(file)
@@ -336,20 +389,10 @@ impl TrackerApp {
             };
             match image::open(path) {
                 Ok(image) => {
-                    let rgba = image.thumbnail(1920, 1920).to_rgba8();
-                    let pixels: Vec<_> = rgba
-                        .pixels()
-                        .step_by((rgba.len() / 4 / 256).max(1))
-                        .filter(|p| p[3] > 128)
-                        .collect();
-                    if !pixels.is_empty() {
-                        let n = pixels.len() as u32;
-                        self.accent = Color32::from_rgb(
-                            (pixels.iter().map(|p| p[0] as u32).sum::<u32>() / n / 2 + 110) as u8,
-                            (pixels.iter().map(|p| p[1] as u32).sum::<u32>() / n / 2 + 110) as u8,
-                            (pixels.iter().map(|p| p[2] as u32).sum::<u32>() / n / 2 + 110) as u8,
-                        );
+                    if self.appearance_draft.palette == 6 {
+                        image_color = sample_background_color(&image);
                     }
+                    let rgba = image.thumbnail(1920, 1920).to_rgba8();
                     self.background = Some(ctx.load_texture(
                         "wallpaper",
                         egui::ColorImage::from_rgba_unmultiplied(
@@ -368,7 +411,7 @@ impl TrackerApp {
             3 => [11, 33, 28],
             4 => [36, 20, 44],
             5 => self.appearance_draft.color,
-            6 => [self.accent.r(), self.accent.g(), self.accent.b()],
+            6 => image_color,
             _ => [12, 16, 27],
         };
         let (h, s, l) = rgb_hsl(base);
@@ -378,15 +421,16 @@ impl TrackerApp {
         } else {
             (s * 100.0).clamp(18.0, 48.0)
         };
+        let shifted_hue = |offset: f32| ((h + offset + 360.0) % 360.0).round();
         let tone = |dark: f32, bright: f32, weight: f32, offset: f32| {
             hsl_rgb(
-                (h + offset + 360.0) % 360.0,
+                shifted_hue(offset),
                 (saturation * weight).round() / 100.0,
                 if light { bright } else { dark },
             )
         };
         self.accent = hsl_rgb(
-            (h + 30.0) % 360.0,
+            shifted_hue(30.0),
             if saturation == 0.0 { 0.0 } else { 0.64 },
             if light { 0.32 } else { 0.77 },
         );
@@ -440,6 +484,119 @@ impl TrackerApp {
             );
         });
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct HueBucket {
+    weight: f64,
+    rgb: [f64; 3],
+}
+
+// Mirror extractBackgroundColor in tracker/ui/shared.js.
+fn sample_background_color(image: &image::DynamicImage) -> [u8; 3] {
+    if image.width() == 0 || image.height() == 0 {
+        return [100; 3];
+    }
+    let resized;
+    let source = if image.width().max(image.height()) > 2560 {
+        resized = image.resize(2560, 2560, image::imageops::FilterType::Lanczos3);
+        &resized
+    } else {
+        image
+    };
+    let sample = sample_canvas_pixels(source);
+    let mut buckets = [HueBucket::default(); 36];
+    let mut neutral_sum = 0.0;
+    let mut visible_pixels = 0;
+    for pixel in sample.pixels() {
+        let [r, g, b, alpha] = pixel.0.map(f64::from);
+        if alpha < 128.0 {
+            continue;
+        }
+        neutral_sum += (r + g + b) / 3.0;
+        visible_pixels += 1;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let chroma = max - min;
+        if chroma < 24.0 || max < 35.0 || min > 225.0 {
+            continue;
+        }
+        let hue = if max == r {
+            (g - b) / chroma
+        } else if max == g {
+            (b - r) / chroma + 2.0
+        } else {
+            (r - g) / chroma + 4.0
+        };
+        let hue = (hue * 60.0 + 360.0) % 360.0;
+        let weight = (chroma / 255.0).powi(2) * (alpha / 255.0);
+        let bucket = &mut buckets[(hue / 10.0) as usize];
+        bucket.weight += weight;
+        for (total, channel) in bucket.rgb.iter_mut().zip([r, g, b]) {
+            *total += channel * weight;
+        }
+    }
+
+    let mut best = HueBucket::default();
+    for index in 0..buckets.len() {
+        let [left, center, right] = [
+            buckets[(index + buckets.len() - 1) % buckets.len()],
+            buckets[index],
+            buckets[(index + 1) % buckets.len()],
+        ];
+        let weight = left.weight + center.weight + right.weight;
+        if weight > best.weight {
+            best = HueBucket {
+                weight,
+                rgb: std::array::from_fn(|channel| {
+                    left.rgb[channel] + center.rgb[channel] + right.rgb[channel]
+                }),
+            };
+        }
+    }
+    if best.weight > 0.0 {
+        best.rgb
+            .map(|channel| (channel / best.weight).round() as u8)
+    } else if visible_pixels > 0 {
+        [(neutral_sum / f64::from(visible_pixels)).round() as u8; 3]
+    } else {
+        [100; 3]
+    }
+}
+
+fn sample_canvas_pixels(source: &image::DynamicImage) -> image::RgbaImage {
+    // Match the canvas's bilinear sampling at pixel centers. Premultiply alpha so
+    // fully transparent source pixels cannot tint neighboring visible pixels.
+    let coordinates = |target: u32, length: u32| {
+        let center =
+            ((f64::from(target) + 0.5) * f64::from(length) / f64::from(PALETTE_SAMPLE_SIZE) - 0.5)
+                .max(0.0);
+        let lower = center.floor() as u32;
+        let fraction = center.fract();
+        [
+            (lower, 1.0 - fraction),
+            ((lower + 1).min(length - 1), fraction),
+        ]
+    };
+    image::RgbaImage::from_fn(PALETTE_SAMPLE_SIZE, PALETTE_SAMPLE_SIZE, |x, y| {
+        let mut rgb = [0.0; 3];
+        let mut alpha = 0.0;
+        for (sy, wy) in coordinates(y, source.height()) {
+            for (sx, wx) in coordinates(x, source.width()) {
+                let [r, g, b, a] = source.get_pixel(sx, sy).0.map(f64::from);
+                let weight = wx * wy * a;
+                for (total, channel) in rgb.iter_mut().zip([r, g, b]) {
+                    *total += channel * weight;
+                }
+                alpha += weight;
+            }
+        }
+        if alpha == 0.0 {
+            return image::Rgba([0; 4]);
+        }
+        let [r, g, b] = rgb.map(|channel| (channel / alpha).round() as u8);
+        image::Rgba([r, g, b, alpha.round() as u8])
+    })
 }
 
 fn rgb_hsl(rgb: [u8; 3]) -> (f32, f32, f32) {
@@ -528,6 +685,84 @@ fn overlay_slider(ui: &mut egui::Ui, percent: &mut u8, accent: Color32) -> egui:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_sampling_matches_web_reference_colors() {
+        // Expected colors come from the web sampler using these same 64 × 64 pixels.
+        let fixtures = [
+            (
+                &[
+                    (3800, [245, 245, 245, 255]),
+                    (110, [230, 20, 44, 255]),
+                    (100, [230, 45, 20, 255]),
+                    (70, [16, 50, 240, 255]),
+                    (16, [0, 255, 0, 127]),
+                ][..],
+                [230, 32, 33],
+            ),
+            (
+                &[
+                    (1344, [20, 20, 20, 255]),
+                    (1344, [100, 104, 108, 128]),
+                    (1344, [238, 238, 238, 255]),
+                    (64, [0, 255, 0, 127]),
+                ][..],
+                [121; 3],
+            ),
+            (&[(4096, [255, 0, 0, 0])][..], [100; 3]),
+        ];
+        for (groups, expected) in fixtures {
+            let bytes = groups
+                .iter()
+                .flat_map(|&(count, pixel)| std::iter::repeat_n(pixel, count).flatten())
+                .collect();
+            let image = image::RgbaImage::from_raw(64, 64, bytes).unwrap().into();
+            assert_eq!(sample_background_color(&image), expected);
+        }
+    }
+
+    #[test]
+    fn background_sampling_preserves_the_web_hue_when_downsizing_artwork() {
+        let image = image::open(assets().join("endfield-backgrounds/1278.webp")).unwrap();
+        let expected = [0x58, 0x99, 0x95]; // Firefox canvas reference from the web tracker.
+        for (actual, expected) in sample_background_color(&image).into_iter().zip(expected) {
+            assert!(actual.abs_diff(expected) <= 1);
+        }
+    }
+
+    #[test]
+    fn saved_demo_appearance_restores_after_reopening() {
+        let storage = tempfile::tempdir().unwrap();
+        let directory = storage.path().join("demo");
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        app.load_demo_appearance(&ctx, directory.clone());
+        assert!(!directory.exists());
+
+        app.appearance_draft = Draft {
+            palette: 5,
+            background: "asset:endfield-backgrounds/1.webp".into(),
+            dim: 128,
+            color: [65, 43, 21],
+        };
+        app.save_appearance();
+        assert_eq!(app.status, "Appearance saved");
+        app.appearance_draft.dim = 153;
+        app.save_appearance();
+        assert_eq!(app.status, "Appearance saved");
+        let saved = app.appearance_draft.clone();
+        app.appearance_draft.background.clear();
+        drop(app);
+
+        let ctx = egui::Context::default();
+        let mut reopened = TrackerApp::with_context(&ctx, true);
+        reopened.load_demo_appearance(&ctx, directory.clone());
+        assert_eq!(reopened.appearance_draft, saved);
+        assert_eq!(reopened.background_key, saved.background);
+        assert!(reopened.background.is_some());
+        assert_eq!(directory.read_dir().unwrap().count(), 1);
+    }
+
     #[test]
     fn overlay_slider_changes_with_pointer_and_leaves_saved_preferences_alone() {
         let ctx = egui::Context::default();

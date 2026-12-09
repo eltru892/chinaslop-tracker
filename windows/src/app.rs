@@ -43,6 +43,7 @@ pub struct TrackerApp {
     capture: Option<visual::Capture>,
     settings: Settings,
     appearance_draft: appearance::Draft,
+    demo_appearance_dir: Option<PathBuf>,
     vault: Option<Vault>,
     history: Option<History>,
     _lock: Option<std::fs::File>,
@@ -96,6 +97,15 @@ impl TrackerApp {
             &cc.egui_ctx,
             capture.is_some() || std::env::args().any(|arg| arg == "--demo"),
         );
+        if app.demo && capture.is_none() {
+            if let Some(dirs) =
+                directories::ProjectDirs::from("com", "ChinaslopTracker", "Rust Demo")
+            {
+                app.load_demo_appearance(&cc.egui_ctx, dirs.data_local_dir().into());
+            } else {
+                app.status = "Could not locate demo appearance storage.".into();
+            }
+        }
         app.capture = capture;
         app
     }
@@ -174,6 +184,7 @@ impl TrackerApp {
         let mut app = Self {
             capture: None,
             appearance_draft: appearance::Draft::from_settings(&settings),
+            demo_appearance_dir: None,
             history_profile: settings.active_id.clone(),
             settings,
             vault,
