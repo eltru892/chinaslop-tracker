@@ -12,7 +12,7 @@ test('profiles migrate, switch, persist, isolate history, reject stale edits, an
   let child;
   let origin;
   for (const name of await fs.readdir(new URL('../../tracker/', import.meta.url))) {
-    if (name.endsWith('.mjs'))
+    if (name.endsWith('.mjs') || name === 'event-catalog.json')
       await fs.copyFile(new URL('../../tracker/' + name, import.meta.url), path.join(root, name));
   }
   // Only synthetic accounts and local files are used; no provider requests.

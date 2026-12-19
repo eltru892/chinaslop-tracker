@@ -58,3 +58,22 @@ test('thumbnails use official CDN resizing and have a separate cache from origin
   await load('https://web-static.hg-cdn.com/art.png', { thumbnail: true });
   assert.equal(requested[2].search, '');
 });
+
+test('thumbnail disk cache survives a restart and expires after a week', async (t) => {
+  const fs = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const directory = await fs.mkdtemp(join(tmpdir(), 'tracker-art-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  let requests = 0;
+  const fetcher = async () => {
+    requests++;
+    return new Response('artwork', { headers: { 'content-type': 'image/png' } });
+  };
+  for (const time of [0, 1, 604800000]) {
+    const load = createEventImageLoader({ directory, fetcher, clock: () => time });
+    const result = await load('https://upload-os-bbs.hoyolab.com/test.png', { thumbnail: true });
+    assert.equal(result.bytes.toString(), 'artwork');
+  }
+  assert.equal(requests, 2);
+});

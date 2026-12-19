@@ -44,9 +44,9 @@ pub fn safe_image(value: &str) -> String {
         .unwrap_or_default()
 }
 fn clean(value: &str) -> String {
-    Regex::new("<[^>]*>")
-        .unwrap()
-        .replace_all(value, " ")
+    static TAG: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new("<[^>]*>").unwrap());
+    TAG.replace_all(value, " ")
         .replace("&amp;", "&")
         .replace("&nbsp;", " ")
         .replace("&quot;", "\"")
@@ -113,8 +113,7 @@ pub fn normalize(game: &str, data: &Value, region: &str, now: DateTime<Utc>) -> 
             region,
         );
         if let (Some(start), Some(end)) = (start, end)
-            && start <= now
-            && end > now
+            && in_window(start, end, now)
             && end > start
             && !name.trim().is_empty()
         {
@@ -456,7 +455,7 @@ pub fn parse_endfield(notices: &[Value], region: &str, now: DateTime<Utc>) -> Re
             if heading.is_empty() || !time_regex.is_match(line) {
                 continue;
             }
-            let mut timing = line.as_str();
+            let mut periods = vec![line.as_str()];
             if time_regex.replace(line, "").trim().is_empty() {
                 let following: Vec<_> = lines.iter().skip(i + 1).take(5).collect();
                 let Some(at) = following
@@ -465,56 +464,60 @@ pub fn parse_endfield(notices: &[Value], region: &str, now: DateTime<Utc>) -> Re
                 else {
                     continue;
                 };
-                let Some(next) = following.get(at + 1) else {
+                periods = lines
+                    .iter()
+                    .skip(i + at + 2)
+                    .map(String::as_str)
+                    .take_while(|range| !range.ends_with("Server:") && !dates(range).is_empty())
+                    .collect();
+            }
+            for timing in periods {
+                if unconfirmed.is_match(timing) {
+                    continue;
+                }
+                let stamps = dates(timing);
+                let pair = if stamps.len() >= 2 {
+                    Some((stamps[0], stamps[1]))
+                } else if stamps.len() == 1 && after_update.is_match(timing) {
+                    patch.map(|p| (p, stamps[0]))
+                } else {
+                    None
+                };
+                let Some((start, end)) = pair else {
                     continue;
                 };
-                timing = next;
+                if !in_window(start, end, now) || end <= start {
+                    continue;
+                }
+                let title = bracket
+                    .captures(&heading)
+                    .map(|m| m[1].to_string())
+                    .unwrap_or_else(|| heading.clone());
+                let art = notices.iter().find(|n| {
+                    n["cid"] != notice["cid"] && key(&text(n, "title")).contains(&key(&title))
+                });
+                let lower = heading.to_lowercase();
+                let category = if lower.contains("headhunting") || lower.contains("issue") {
+                    "Banner"
+                } else if lower.contains("challenge") || lower.contains("echoes of war") {
+                    "Challenge"
+                } else {
+                    "Event"
+                };
+                events.push(Event {
+                    name: heading.clone(),
+                    category: category.into(),
+                    start,
+                    end,
+                    image: art
+                        .map(|n| safe_image(&text(n, "cover")))
+                        .unwrap_or_default(),
+                    source: format!(
+                        "https://endfield.gryphline.com/en-us/news/{}",
+                        text(notice, "cid")
+                    ),
+                });
             }
-            if unconfirmed.is_match(timing) {
-                continue;
-            }
-            let stamps = dates(timing);
-            let pair = if stamps.len() >= 2 {
-                Some((stamps[0], stamps[1]))
-            } else if stamps.len() == 1 && after_update.is_match(timing) {
-                patch.map(|p| (p, stamps[0]))
-            } else {
-                None
-            };
-            let Some((start, end)) = pair else {
-                continue;
-            };
-            if start > now || end <= now || end <= start {
-                continue;
-            }
-            let title = bracket
-                .captures(&heading)
-                .map(|m| m[1].to_string())
-                .unwrap_or_else(|| heading.clone());
-            let art = notices.iter().find(|n| {
-                n["cid"] != notice["cid"] && key(&text(n, "title")).contains(&key(&title))
-            });
-            let lower = heading.to_lowercase();
-            let category = if lower.contains("headhunting") || lower.contains("issue") {
-                "Banner"
-            } else if lower.contains("challenge") || lower.contains("echoes of war") {
-                "Challenge"
-            } else {
-                "Event"
-            };
-            events.push(Event {
-                name: heading.clone(),
-                category: category.into(),
-                start,
-                end,
-                image: art
-                    .map(|n| safe_image(&text(n, "cover")))
-                    .unwrap_or_default(),
-                source: format!(
-                    "https://endfield.gryphline.com/en-us/news/{}",
-                    text(notice, "cid")
-                ),
-            });
         }
     }
     let mut seen = HashSet::new();
@@ -574,7 +577,7 @@ pub fn enrich(provider: &Provider, game: &str, calendar: &mut Calendar) {
         _ => 8,
     };
     let events = &mut calendar.events;
-    if events.iter().any(|e| e.image.is_empty()) {
+    {
         // Public announcement categories are independent and carry no account cookies.
         let posts: Vec<Value> = std::thread::scope(|scope| {
             let jobs: Vec<_> = [1, 2, 3]
@@ -603,6 +606,7 @@ pub fn enrich(provider: &Provider, game: &str, calendar: &mut Calendar) {
                 .flat_map(|job| job.join().unwrap_or_default())
                 .collect()
         });
+        add_notices(game, &calendar.region, events, &posts, Utc::now());
         for event in events.iter_mut().filter(|e| e.image.is_empty()) {
             let title = key(event.name.split(" — ").next().unwrap_or(&event.name));
             if title.len() < 6 {
@@ -645,4 +649,182 @@ pub fn thumbnail_url(original: &str) -> String {
         );
     }
     url.into()
+}
+
+fn in_window(start: DateTime<Utc>, end: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    start <= now + chrono::Duration::days(35) && end > now - chrono::Duration::days(30)
+}
+
+fn catalog(game: &str) -> &'static [Value] {
+    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../../tracker/event-catalog.json"))
+            .expect("event catalog")
+    })[game]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+pub fn crop(game: &str, event: &Event) -> [f32; 3] {
+    let Some(row) = catalog(game).iter().find(|row| {
+        row["imageUrl"] == event.image
+            && event
+                .name
+                .contains(row["name"].as_str().unwrap_or_default())
+    }) else {
+        return [0.5, 0.4, 1.];
+    };
+    let value = |field: &str| row["crop"][field].as_f64().unwrap_or_default() as f32;
+    [value("x") / 100., value("y") / 100., value("zoom").max(1.)]
+}
+
+pub fn supplement(game: &str, calendar: &mut Calendar, now: DateTime<Utc>) {
+    if calendar.region.is_empty() {
+        calendar.region = servers(game)[0].into();
+    }
+    let Some(zone) =
+        server_offset(game, &calendar.region).and_then(|h| FixedOffset::east_opt(h * 3600))
+    else {
+        return;
+    };
+    let parse = |s: &str| {
+        DateTime::parse_from_rfc3339(s)
+            .ok()
+            .or_else(|| {
+                chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S")
+                    .ok()?
+                    .and_local_timezone(zone)
+                    .single()
+            })
+            .map(|t| t.with_timezone(&Utc))
+    };
+    for row in catalog(game) {
+        let end = row["endByRegion"][calendar.region.as_str()]
+            .as_str()
+            .or_else(|| row["end"].as_str())
+            .and_then(parse);
+        let (Some(start), Some(end)) = (parse(&text(row, "start")), end) else {
+            continue;
+        };
+        if !in_window(start, end, now) || start >= end {
+            continue;
+        }
+        let name = text(row, "name");
+        let title = key(&name);
+        let image = safe_image(&text(row, "imageUrl"));
+        let source = text(row, "sourceUrl");
+        if let Some(entry) = calendar.events.iter_mut().find(|e| {
+            let n = key(&e.name);
+            e.start < end
+                && e.end > start
+                && (n.contains(&title) || (n.len() >= 8 && title.contains(&n)))
+        }) {
+            if entry.image.is_empty() {
+                entry.image = image;
+            }
+            if entry.source.is_empty() {
+                entry.source = source;
+            }
+        } else {
+            let category = match row["category"].as_str() {
+                Some("banner") => "Banner",
+                Some("challenge") => "Challenge",
+                _ => "Event",
+            };
+            calendar.events.push(Event {
+                name,
+                category: category.into(),
+                start,
+                end,
+                image,
+                source,
+            });
+        }
+    }
+}
+
+pub fn add_notices(
+    game: &str,
+    region: &str,
+    events: &mut Vec<Event>,
+    posts: &[Value],
+    now: DateTime<Utc>,
+) {
+    let Some(offset) = server_offset(game, region) else {
+        return;
+    };
+    let stamp = r"(\d{4}/\d\d/\d\d \d\d:\d\d)(?: \((server time|UTC[+-]\d{1,2})\))?";
+    let range = Regex::new(&format!(
+        "(?i)Event (?:Duration|Period)[〓: ]*{stamp} *[–—-] *{stamp}"
+    ))
+    .unwrap();
+    let suffix = Regex::new("(?i) Event(?: Details|:| -|$)").unwrap();
+    let quoted = Regex::new(r#"(?i)^(?:Participate in )?["“]([^"”]+)["”]"#).unwrap();
+    for post in posts {
+        let id = text(post, "post.post_id");
+        if id.parse::<u64>().is_err() {
+            continue;
+        }
+        let body = clean(&text(post, "post.content"));
+        let Some(m) = range.captures(&body) else {
+            continue;
+        };
+        if body[m.get(0).unwrap().end()..]
+            .trim_start()
+            .starts_with("(UTC")
+        {
+            continue;
+        }
+        let parse = |i: usize| {
+            let local = chrono::NaiveDateTime::parse_from_str(&m[i], "%Y/%m/%d %H:%M").ok()?;
+            let h = m
+                .get(i + 1)
+                .and_then(|zone| zone.as_str().get(3..)?.parse::<i32>().ok())
+                .unwrap_or(offset);
+            Some(
+                local
+                    .and_local_timezone(FixedOffset::east_opt(h * 3600)?)
+                    .single()?
+                    .with_timezone(&Utc),
+            )
+        };
+        let (Some(start), Some(end)) = (parse(1), parse(3)) else {
+            continue;
+        };
+        if end <= start || !in_window(start, end, now) {
+            continue;
+        }
+        let subject = clean(&text(post, "post.subject"));
+        let name = quoted
+            .captures(&subject)
+            .map(|m| m[1].to_string())
+            .unwrap_or_else(|| {
+                suffix
+                    .split(&subject)
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+        let title = key(&name);
+        if title.len() < 4
+            || events.iter().any(|e| {
+                e.start < end
+                    && e.end > start
+                    && (key(&e.name).contains(&title) || title.contains(&key(&e.name)))
+            })
+        {
+            continue;
+        }
+        let mut image = safe_image(&text(&post["image_list"][0], "url"));
+        if image.is_empty() {
+            image = safe_image(&text(post, "post.cover"));
+        }
+        events.push(Event {
+            name,
+            category: "Event".into(),
+            start,
+            end,
+            image,
+            source: format!("https://www.hoyolab.com/article/{id}"),
+        });
+    }
 }

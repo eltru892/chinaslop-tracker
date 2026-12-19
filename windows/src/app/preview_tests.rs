@@ -199,14 +199,14 @@ fn rasterize(
 }
 
 #[test]
-fn header_status_and_timers_share_the_same_edge() {
+fn sync_timers_follow_dashboard_content() {
     for width in [480.0, 1440.0] {
         let ctx = egui::Context::default();
         let mut app = TrackerApp::with_context(&ctx, true);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                Vec2::new(width, 960.0),
+                Vec2::new(width, 5000.0),
             )),
             ..Default::default()
         };
@@ -225,22 +225,17 @@ fn header_status_and_timers_share_the_same_edge() {
                         None
                     }
                 })
-                .unwrap_or_else(|| panic!("Missing header label: {prefix}"))
+                .unwrap_or_else(|| panic!("Missing label: {prefix}"))
         };
         let ready = text_rect("Ready");
         let synced = text_rect("Synced");
         let timer = text_rect("Next auto refresh");
         assert!((synced.top() - timer.top()).abs() < 1.0);
-        if width > 1050.0 {
-            assert!(ready.bottom() < synced.top());
-            assert!(
-                (ready.right() - timer.right()).abs() < 1.0,
-                "ready={ready:?}, timer={timer:?}"
-            );
-        } else {
-            assert!((ready.center().y - synced.center().y).abs() < 2.0);
-            assert!(ready.right() < synced.left());
-        }
+        let weekly = text_rect("Weekly Progress");
+        assert!(ready.bottom() < weekly.top());
+        assert!(weekly.bottom() < synced.top());
+        assert!(synced.right() < timer.left());
+        assert!(timer.right() <= width);
     }
 }
 
@@ -292,17 +287,14 @@ fn history_defaults_follow_window_width_without_resetting_user_selection() {
             ..Default::default()
         };
         let _ = ctx.run(input.clone(), |ctx| app.render_shell(ctx));
-        assert_eq!(
-            app.history_views[0].size,
-            if width <= 700.0 { 1 } else { 10 }
-        );
+        assert_eq!(app.history_views[0].size, 5);
         assert_eq!(
             app.history_views[1].size,
             if width <= 700.0 { 1 } else { 3 }
         );
-        app.history_views[0].size = 5;
+        app.history_views[0].size = 10;
         let _ = ctx.run(input, |ctx| app.render_shell(ctx));
-        assert_eq!(app.history_views[0].size, 5);
+        assert_eq!(app.history_views[0].size, 10);
     }
 }
 
@@ -337,5 +329,64 @@ fn event_timeline_keeps_its_first_event_visible() {
             }),
             "First event is hidden at width {width}"
         );
+    }
+}
+
+#[test]
+#[ignore = "Local rendering benchmark with synthetic data; run with --ignored --nocapture"]
+fn benchmark_tracker_frames() {
+    let ctx = egui::Context::default();
+    let mut app = TrackerApp::with_context(&ctx, true);
+    app.load_events(&ctx);
+    app.events = app.events.iter().cycle().take(100).cloned().collect();
+    for (i, event) in app.events.iter_mut().enumerate() {
+        event.name = format!("Sample event {i}");
+    }
+    app.history_views[0].size = usize::MAX;
+    app.history_views[0].total = 365;
+    let samples = sample_snapshots();
+    app.history_views[0].set_rows(
+        (0..365)
+            .flat_map(|day| {
+                let date = (Utc::now() - Duration::days(day))
+                    .format("%Y-%m-%d")
+                    .to_string();
+                samples.iter().cloned().map(move |s| (date.clone(), s))
+            })
+            .collect(),
+    );
+    let mut tick = 0;
+    for (name, page) in [
+        ("dashboard", Page::Daily),
+        ("events", Page::Events),
+        ("history", Page::History),
+        ("gallery", Page::Settings),
+    ] {
+        app.page = page;
+        let mut times = vec![];
+        for frame in 0..15 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1440.0, 960.0),
+                )),
+                time: Some(tick as f64 / 30.0),
+                ..Default::default()
+            };
+            tick += 1;
+            let start = Instant::now();
+            let _ = ctx.run(input, |ctx| {
+                if page == Page::Settings {
+                    egui::CentralPanel::default().show(ctx, |ui| app.background_gallery(ui, ctx));
+                } else {
+                    app.render_shell(ctx);
+                }
+            });
+            if frame >= 5 {
+                times.push(start.elapsed());
+            }
+        }
+        times.sort();
+        eprintln!("{name}: median {:?} per UI frame", times[times.len() / 2]);
     }
 }

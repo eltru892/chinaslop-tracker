@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeHoyoEvents,
+  withCatalog,
+  announcementEvents,
   officialEndfieldEvents,
   eventTimestamp,
   createEventService,
@@ -17,7 +19,7 @@ const event = (id, start, end) => ({
   start_timestamp: sec(start),
   end_timestamp: sec(end),
 });
-test('ongoing only, earliest first, deduplicated and missing end dates excluded', () => {
+test('recent, active and upcoming, earliest first, deduplicated and missing end dates excluded', () => {
   const data = {
     act_list: [
       event(1, now - 1000, now + 3600000),
@@ -30,7 +32,7 @@ test('ongoing only, earliest first, deduplicated and missing end dates excluded'
   };
   assert.deepEqual(
     normalizeHoyoEvents('genshin', data, now).map((x) => x.id),
-    ['2', '1'],
+    ['4', '3', '2', '1'],
   );
 });
 test('HSR and ZZZ epochs preserve timezone and reject ambiguous dates', () => {
@@ -68,12 +70,12 @@ test('official Endfield schedules use fixed server offsets and exclude unconfirm
   };
   const asia = officialEndfieldEvents([notice], 'Asia', now),
     america = officialEndfieldEvents([notice], 'Americas / Europe', now);
-  assert.equal(asia.length, 2);
-  assert.equal(america.length, 2);
+  assert.equal(asia.length, 3);
+  assert.equal(america.length, 3);
   assert.equal(asia[0].endAt, Date.UTC(2026, 10, 5, 4));
   assert.equal(america[0].endAt, Date.UTC(2026, 10, 5, 17));
   assert.equal(asia[0].startAt, america[0].startAt);
-  assert.equal(america[1].endAt, Date.UTC(2026, 10, 25, 22));
+  assert.equal(america[2].endAt, Date.UTC(2026, 10, 25, 22));
   assert.throws(
     () => officialEndfieldEvents([notice], 'unknown', now),
     /Choose an Endfield server/,
@@ -197,10 +199,10 @@ test('Genshin calendar includes character, weapon and chronicled banners and fix
     ],
   };
   const events = normalizeHoyoEvents('genshin', data, now);
-  assert.equal(events.length, 6);
-  assert.equal(events.filter((e) => e.category === 'banner').length, 3);
+  assert.equal(events.length, 7);
+  assert.equal(events.filter((e) => e.category === 'banner').length, 4);
   assert.equal(events.filter((e) => e.category === 'challenge').length, 2);
-  assert.equal(new Set(events.map((e) => e.id)).size, 6);
+  assert.equal(new Set(events.map((e) => e.id)).size, 7);
   assert.ok(events.find((e) => e.name.startsWith('Character Wish')).imageUrl);
 });
 test('HSR banner and challenge periods come from time_info, including separate simultaneous banners', () => {
@@ -309,4 +311,38 @@ test('selected calendar renders without waiting for optional artwork or other ga
   releaseArtwork();
   await enriched;
   assert.equal(requests.filter((url) => !url.includes('getNewsList')).length, scheduleCalls);
+});
+
+test('catalog covers all four games, separates repeated periods and preserves API dates', () => {
+  const now = Date.parse('2026-12-17T00:00:00Z');
+  for (const [game, region] of Object.entries({
+    genshin: 'os_usa',
+    hsr: 'prod_official_usa',
+    zzz: 'prod_gf_us',
+    endfield: 'Asia',
+  })) {
+    const rows = withCatalog(game, [], region, now);
+    assert.ok(rows.length >= 2);
+    assert.ok(rows.every((e) => e.crop.zoom >= 1 && e.sourceUrl && e.imageUrl));
+    const live = { ...rows[0], endAt: rows[0].endAt + 1000, id: 'live' };
+    const combined = withCatalog(game, [live], region, now);
+    assert.equal(combined.length, rows.length);
+    assert.equal(combined.find((e) => e.id === 'live').endAt, live.endAt);
+  }
+  const supply = (region) =>
+    withCatalog('endfield', [], region, now).filter((e) => e.name === 'Sanity Supply');
+  assert.equal(supply('Asia').length, 2);
+  assert.equal(supply('Asia')[1].endAt, Date.UTC(2027, 0, 6, 20));
+  assert.equal(supply('Americas / Europe')[1].endAt, Date.UTC(2027, 0, 6, 22));
+});
+test('public notices parse mixed server and explicit UTC dates once', () => {
+  const post = {
+    post_id: '42',
+    subject: 'Reward Week Event Details',
+    content: 'Event Period 2026/10/15 04:00 (server time) - 2026/10/23 03:59 (UTC+8)',
+  };
+  const rows = announcementEvents('hsr', [], [{ post }, { post }], 'prod_official_usa', now);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].startAt, Date.UTC(2026, 9, 15, 9));
+  assert.equal(rows[0].endAt, Date.UTC(2026, 9, 22, 19, 59));
 });

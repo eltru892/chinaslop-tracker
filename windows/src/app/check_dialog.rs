@@ -33,7 +33,7 @@ impl TrackerApp {
                     egui::ScrollArea::vertical()
                         .min_scrolled_height(max_height.min(440.0))
                         .max_height(max_height)
-                        .show(ui, |ui| {
+                        .show_fading(ui, |ui| {
                             ui.set_width(width);
                             for (index, game) in GAMES.iter().enumerate() {
                                 let result = self.checks.iter().find(|result| result.game == *game);

@@ -1,3 +1,36 @@
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+
+const types = ['image/png', 'image/jpeg', 'image/webp'];
+async function store(directory, file, result) {
+  await fs.mkdir(directory, { recursive: true });
+  const temp = file + '.' + randomUUID();
+  try {
+    await fs.writeFile(
+      temp,
+      Buffer.concat([Buffer.from([types.indexOf(result.type)]), result.bytes]),
+    );
+    await fs.rename(temp, file);
+  } finally {
+    await fs.unlink(temp).catch(() => {});
+  }
+  const files = (await fs.readdir(directory)).filter((name) => /^[a-f0-9]{64}\.art$/.test(name));
+  const entries = await Promise.all(
+    files.map(async (name) => {
+      const target = path.join(directory, name);
+      return { target, stat: await fs.stat(target) };
+    }),
+  );
+  let total = 0;
+  for (const [i, { target, stat }] of entries
+    .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs)
+    .entries()) {
+    total += stat.size;
+    if (i >= 128 || total > 64 * 1024 * 1024) await fs.unlink(target);
+  }
+}
+
 // Public official artwork only; account credentials are never forwarded.
 const hosts = new Set([
   'upload-os-bbs.hoyolab.com',
@@ -7,6 +40,7 @@ const hosts = new Set([
   'web-static.hg-cdn.com',
 ]);
 export function createEventImageLoader({
+  directory,
   fetcher = fetch,
   clock = Date.now,
   maxBytes = 8 * 1024 * 1024,
@@ -47,13 +81,31 @@ export function createEventImageLoader({
     }
     if (pending.has(key)) return pending.get(key);
     const promise = (async () => {
+      const file =
+        directory &&
+        thumbnail &&
+        path.join(
+          directory,
+          createHash('sha256')
+            .update(Math.floor(clock() / 604800000) + ':' + key)
+            .digest('hex') + '.art',
+        );
+      if (file) {
+        try {
+          const data = await fs.readFile(file);
+          if (types[data[0]] && data.length > 1 && data.length <= maxBytes + 1)
+            return { bytes: data.subarray(1), type: types[data[0]], at: clock() };
+        } catch {
+          /* A missing or unreadable cache falls through to the CDN. */
+        }
+      }
       const response = await fetcher(key, {
         headers: { Accept: 'image/png,image/jpeg,image/webp' },
         redirect: 'error',
         signal: AbortSignal.timeout(12000),
       });
       const type = response.headers.get('content-type')?.split(';')[0];
-      if (!response.ok || !['image/png', 'image/jpeg', 'image/webp'].includes(type))
+      if (!response.ok || !types.includes(type))
         throw new Error('Official artwork is unavailable.');
       if (Number(response.headers.get('content-length')) > maxBytes)
         throw new Error('Artwork exceeds the size limit.');
@@ -71,6 +123,7 @@ export function createEventImageLoader({
         chunks.push(value);
       }
       const result = { bytes: Buffer.concat(chunks), type, at: clock() };
+      if (file) await store(directory, file, result).catch(() => {});
       if (size <= cacheBytes) {
         while (storedBytes + size > cacheBytes && cache.size) {
           const oldest = cache.keys().next().value;

@@ -105,16 +105,15 @@ export function initHistory({ enabled }) {
   }
   const mobileHistory = window.matchMedia('(max-width:700px)').matches;
   const historyPages = {
-    daily: { page: 0, size: mobileHistory ? '1' : '10' },
+    daily: { page: 0, size: '5' },
     weekly: { page: 0, size: mobileHistory ? '1' : '3' },
   };
   function renderHistoryPage(kind, result, containerId) {
     const prefix = kind === 'daily' ? 'historyDaily' : 'historyWeekly';
     const state = historyPages[kind];
     getElement(prefix + 'Size').value = state.size;
-    const { rows: visible, total, pages: pageCount, page, pageSize: size } = result;
+    const { rows: visible, total, pages: pageCount, page } = result;
     state.page = page;
-    const offset = page * size;
     const container = getElement(containerId);
     container.replaceChildren();
     const header = createElement('div', 'historyrow head');
@@ -148,16 +147,10 @@ export function initHistory({ enabled }) {
       container.append(historyEntry(snapshot, kind, label));
     }
     const status = `Page ${state.page + 1} of ${pageCount}`;
-    getElement(prefix + 'Status').textContent = status;
     getElement(prefix + 'BottomStatus').textContent = status;
-    getElement(prefix + 'Range').textContent = total
-      ? `${offset + 1}–${Math.min(offset + size, total)} of ${total} ${kind === 'daily' ? 'days' : 'weeks'}`
-      : 'No entries';
-    for (const suffix of ['Prev', 'BottomPrev'])
-      getElement(prefix + suffix).disabled = state.page === 0;
-    for (const suffix of ['Next', 'BottomNext'])
-      getElement(prefix + suffix).disabled = state.page >= pageCount - 1;
-    getElement(prefix + 'Bottom').hidden = pageCount <= 1;
+    getElement(prefix + 'BottomPrev').disabled = state.page === 0;
+    getElement(prefix + 'BottomNext').disabled = state.page >= pageCount - 1;
+    getElement(prefix + 'BottomPager').hidden = pageCount <= 1;
   }
   async function loadHistoryPage(kind) {
     if (!enabled) return;
@@ -220,15 +213,13 @@ export function initHistory({ enabled }) {
       void loadHistoryPage(kind);
     });
     for (const [suffix, direction] of [
-      ['Prev', -1],
-      ['Next', 1],
       ['BottomPrev', -1],
       ['BottomNext', 1],
     ]) {
       getElement(prefix + suffix).addEventListener('click', () => {
         historyPages[kind].page += direction;
         void loadHistoryPage(kind);
-        getElement(prefix + 'Controls').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        getElement(prefix + 'Heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     }
   }

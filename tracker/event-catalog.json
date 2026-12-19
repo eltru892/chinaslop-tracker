@@ -1,0 +1,154 @@
+{
+  "genshin": [
+    {
+      "name": "A Study in Divergence",
+      "category": "event",
+      "start": "2026-12-18T10:00:00",
+      "end": "2026-12-28T03:59:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/2026/12/14/0f02ca5312abd38f05d2d0142f6dcaad_7090549445982878846.jpg",
+      "sourceUrl": "https://www.hoyolab.com/article/47811355",
+      "crop": {
+        "x": 60,
+        "y": 40,
+        "zoom": 1.15
+      }
+    },
+    {
+      "name": "Miliastra Wonderland Inspiration Incentive Program",
+      "category": "event",
+      "start": "2026-12-16T11:00:00+08:00",
+      "end": "2027-01-26T23:59:00+08:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/2026/12/14/14903e59947951b1635eb67d66e1f2aa_1130719953487764881.jpg",
+      "sourceUrl": "https://www.hoyolab.com/article/47821413",
+      "crop": {
+        "x": 55,
+        "y": 38,
+        "zoom": 1.12
+      }
+    }
+  ],
+  "hsr": [
+    {
+      "name": "Realm of the Strange",
+      "category": "event",
+      "start": "2026-12-11T04:00:00",
+      "end": "2026-12-23T03:59:00+08:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/community/2026/12/08/a49d2403b3070c20a0ef7272ae4fa5b5_179144323964811515.png",
+      "sourceUrl": "https://www.hoyolab.com/article/47743977",
+      "crop": {
+        "x": 65,
+        "y": 45,
+        "zoom": 1.2
+      }
+    },
+    {
+      "name": "Planar Fissure",
+      "category": "event",
+      "start": "2026-11-23T04:00:00",
+      "end": "2026-12-07T03:59:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/community/2026/11/18/445eff9915166d9bcdbd60b279933ff8_486478364482363375.png",
+      "sourceUrl": "https://www.hoyolab.com/article/47526861",
+      "crop": {
+        "x": 55,
+        "y": 45,
+        "zoom": 1.1
+      }
+    }
+  ],
+  "zzz": [
+    {
+      "name": "Unbelievable Heart!",
+      "category": "event",
+      "start": "2026-12-16T10:00:00",
+      "end": "2027-01-04T03:59:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/2026/12/11/0/feb8af7486c97c20802190764f2af9df_7170246944204686035.png",
+      "sourceUrl": "https://www.hoyolab.com/article/47788146",
+      "crop": {
+        "x": 72,
+        "y": 35,
+        "zoom": 1.22
+      }
+    },
+    {
+      "name": "Advanced Bounty: Area Patrol",
+      "category": "event",
+      "start": "2026-12-14T04:00:00",
+      "end": "2026-12-19T03:59:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/2026/12/10/0/4addfec2aa735f0c2d16ae22af120045_6679739763154055835.png",
+      "sourceUrl": "https://www.hoyolab.com/article/47754000",
+      "crop": {
+        "x": 65,
+        "y": 40,
+        "zoom": 1.18
+      }
+    },
+    {
+      "name": "Speak Your Mind Tea Party!",
+      "category": "event",
+      "start": "2026-12-09T10:00:00",
+      "end": "2027-01-04T03:59:00",
+      "imageUrl": "https://upload-os-bbs.hoyolab.com/upload/2026/12/05/0/703f609a2d3be76a0fed6f7474b9af7a_4731408462860123518.png",
+      "sourceUrl": "https://www.hoyolab.com/article/47710159",
+      "crop": {
+        "x": 70,
+        "y": 36,
+        "zoom": 1.14
+      }
+    }
+  ],
+  "endfield": [
+    {
+      "name": "Sanity Supply",
+      "category": "event",
+      "start": "2026-12-09T04:00:00",
+      "end": "2026-12-16T04:00:00",
+      "imageUrl": "https://web-static.hg-cdn.com/upload/image/20261124/a3a96dba4a3e82dbcedce572ff553b12.jpg",
+      "sourceUrl": "https://endfield.gryphline.com/en-us/news/0740",
+      "crop": {
+        "x": 62,
+        "y": 35,
+        "zoom": 1.15
+      }
+    },
+    {
+      "name": "Sanity Supply",
+      "category": "event",
+      "start": "2026-12-31T04:00:00",
+      "end": "2027-01-07T04:00:00",
+      "endByRegion": { "Americas / Europe": "2027-01-06T17:00:00" },
+      "imageUrl": "https://web-static.hg-cdn.com/upload/image/20261124/a3a96dba4a3e82dbcedce572ff553b12.jpg",
+      "sourceUrl": "https://endfield.gryphline.com/en-us/news/0740",
+      "crop": {
+        "x": 62,
+        "y": 35,
+        "zoom": 1.15
+      }
+    },
+    {
+      "name": "Monumental Revelation: Tyranny",
+      "category": "challenge",
+      "start": "2026-12-02T12:00:00",
+      "end": "2026-12-23T04:00:00",
+      "imageUrl": "https://web-static.hg-cdn.com/upload/image/20261124/a3a96dba4a3e82dbcedce572ff553b12.jpg",
+      "sourceUrl": "https://endfield.gryphline.com/en-us/news/0740",
+      "crop": {
+        "x": 60,
+        "y": 42,
+        "zoom": 1.25
+      }
+    },
+    {
+      "name": "Anvil, Backpack, Plus A Pot o'Honey",
+      "category": "banner",
+      "start": "2026-11-25T04:00:00Z",
+      "end": "2026-12-23T11:59:00",
+      "imageUrl": "https://web-static.hg-cdn.com/upload/image/20261123/f3e83651348938f439ade52c5f2e5107.png",
+      "sourceUrl": "https://endfield.gryphline.com/en-us/news/0740",
+      "crop": {
+        "x": 70,
+        "y": 32,
+        "zoom": 1.16
+      }
+    }
+  ]
+}

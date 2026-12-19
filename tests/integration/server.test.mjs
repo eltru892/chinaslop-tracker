@@ -21,6 +21,7 @@ test('saved ID stays encrypted and is never returned by the settings API', async
     'hoyolab-settings.mjs',
     'resource-time.mjs',
     'events.mjs',
+    'event-catalog.json',
     'official-art.mjs',
     'event-images.mjs',
   ]) {
@@ -209,6 +210,7 @@ test('packaged runtime separates private storage and requires its app session', 
     'hoyolab-settings.mjs',
     'resource-time.mjs',
     'events.mjs',
+    'event-catalog.json',
     'official-art.mjs',
     'event-images.mjs',
   ])
@@ -278,7 +280,7 @@ test('packaged runtime separates private storage and requires its app session', 
 test('switching credentials and disconnecting cannot restore an in-flight old account; previous history remains selectable', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tracker-switch-'));
   for (const file of await fs.readdir(new URL('../../tracker/', import.meta.url))) {
-    if (file.endsWith('.mjs') && !file.endsWith('.test.mjs'))
+    if ((file.endsWith('.mjs') && !file.endsWith('.test.mjs')) || file === 'event-catalog.json')
       await fs.copyFile(new URL('../../tracker/' + file, import.meta.url), path.join(root, file));
   }
   await fs.writeFile(

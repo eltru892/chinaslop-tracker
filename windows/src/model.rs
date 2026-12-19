@@ -54,7 +54,7 @@ impl Default for Settings {
             automatic_check_in: false,
             palette: 1,
             background: String::new(),
-            background_dim: 166,
+            background_dim: 153, // 60% opacity
             appearance_color: [23, 34, 56],
             event_game: "genshin".into(),
             event_category: "All".into(),

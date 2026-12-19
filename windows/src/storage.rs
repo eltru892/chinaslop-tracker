@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 pub struct Vault {
     pub root: PathBuf,
+    key_provider: fn(bool) -> Result<[u8; 32]>,
 }
 impl Vault {
     pub fn new() -> Result<Self> {
@@ -17,7 +18,11 @@ impl Vault {
             .map_err(|_| "Could not create app storage.")?;
         Ok(Self {
             root: dirs.data_local_dir().into(),
+            key_provider: master_key,
         })
+    }
+    pub fn with_key_provider(root: PathBuf, key_provider: fn(bool) -> Result<[u8; 32]>) -> Self {
+        Self { root, key_provider }
     }
     pub fn load(&self) -> Result<Settings> {
         let path = self.root.join("settings.enc");
@@ -25,13 +30,13 @@ impl Vault {
             return Ok(Settings::default());
         }
         let bytes = std::fs::read(path).map_err(|_| "Could not read encrypted settings.")?;
-        let key = master_key(false)?;
+        let key = (self.key_provider)(false)?;
         let clear = decrypt(&key, &bytes)?;
         serde_json::from_slice(&clear)
             .map_err(|_| "Saved settings are unreadable. Original file retained.".into())
     }
     pub fn save(&self, settings: &Settings) -> Result<()> {
-        let key = master_key(!self.root.join("settings.enc").exists())?;
+        let key = (self.key_provider)(!self.root.join("settings.enc").exists())?;
         let clear = serde_json::to_vec(settings).map_err(|_| "Could not serialize settings.")?;
         let encrypted = encrypt(&key, &clear)?;
         write_settings_file(&self.root, "settings.enc", &encrypted)
@@ -179,6 +184,36 @@ impl History {
             .commit()
             .map_err(|_| "Could not commit history.".into())
     }
+    /// Each game may have last synced on a different day.
+    pub fn latest_for_profile(&self, profile: &str) -> Result<Vec<Snapshot>> {
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT p.game, h.payload FROM profile_games p
+             JOIN history h ON h.rowid = (
+                 SELECT rowid FROM history WHERE account=p.account AND kind='daily'
+                 ORDER BY observed DESC LIMIT 1
+             ) WHERE p.profile=?1",
+            )
+            .map_err(|_| "Could not prepare saved progress.")?;
+        let rows = query
+            .query_map([profile], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| "Could not load saved progress.")?;
+        let mut snapshots = Vec::new();
+        for row in rows {
+            let (game, payload) = row.map_err(|_| "Could not read saved progress.")?;
+            if let Ok(snapshot) = serde_json::from_str::<Snapshot>(&payload)
+                && snapshot.game == game
+                && snapshot.error.is_empty()
+            {
+                snapshots.push(snapshot);
+            }
+        }
+        Ok(snapshots)
+    }
+
     pub fn read_profile_periods(
         &self,
         profile: &str,

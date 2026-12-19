@@ -1,6 +1,31 @@
 //! Window controls integrated into the existing header margin.
 use super::*;
 
+#[cfg(target_os = "windows")]
+pub(super) fn round_corners(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+    }
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_ROUND: u32 = 2;
+    if let Ok(handle) = cc.window_handle()
+        && let RawWindowHandle::Win32(window) = handle.as_raw()
+    {
+        // The borrowed HWND and the four-byte preference live through this call.
+        // Older Windows versions can reject the preference and keep square corners.
+        unsafe {
+            DwmSetWindowAttribute(
+                window.hwnd.get(),
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &DWMWCP_ROUND,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
 pub(super) fn drag_window(ctx: &egui::Context, response: &egui::Response) {
     if response.double_clicked() {
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
@@ -17,6 +42,19 @@ impl TrackerApp {
         }
         let bounds = ui.max_rect();
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+        if !maximized {
+            let border = if ui.visuals().dark_mode {
+                Color32::from_white_alpha(49)
+            } else {
+                Color32::from_black_alpha(45)
+            };
+            ui.painter().rect_stroke(
+                bounds,
+                8,
+                egui::Stroke::new(1.0_f32, border),
+                egui::StrokeKind::Inside,
+            );
+        }
         let drag_rect = egui::Rect::from_min_max(
             bounds.min + Vec2::splat(5.0),
             egui::pos2(bounds.right() - 106.0, bounds.top() + 25.0),

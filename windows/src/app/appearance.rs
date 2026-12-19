@@ -13,6 +13,31 @@ pub(super) struct Draft {
     pub dim: u8,
     pub color: [u8; 3],
 }
+#[derive(Deserialize)]
+pub(super) struct Artwork {
+    name: String,
+    image: String,
+    #[serde(skip)]
+    thumbnail: std::cell::OnceCell<Option<String>>,
+}
+
+impl Artwork {
+    fn thumbnail_uri(&self) -> Option<&str> {
+        self.thumbnail
+            .get_or_init(|| {
+                let root = assets();
+                let thumb = root.join(self.image.replace(".webp", "-thumb.webp"));
+                let path = if thumb.is_file() {
+                    thumb
+                } else {
+                    root.join(&self.image)
+                };
+                reqwest::Url::from_file_path(path).ok().map(String::from)
+            })
+            .as_deref()
+    }
+}
+
 impl Draft {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
@@ -38,7 +63,7 @@ impl TrackerApp {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(draft) => {
                     self.appearance_draft = draft;
-                    self.load_background(ctx);
+                    self.apply_appearance(ctx);
                 }
                 Err(_) => self.status = "Saved demo appearance is unreadable.".into(),
             },
@@ -47,22 +72,49 @@ impl TrackerApp {
         }
     }
 
-    fn save_appearance(&mut self) {
-        if self.demo {
-            self.status = match self.write_demo_appearance() {
-                Ok(()) => "Appearance saved".into(),
-                Err(error) => error,
-            };
-            return;
+    pub(super) fn flush_appearance(&mut self, ctx: &egui::Context) {
+        // Commit once after a slider or color drag, even if Settings has closed.
+        if self.appearance_pending
+            && ctx.input(|i| !i.pointer.any_down() || i.viewport().close_requested())
+        {
+            self.save_appearance();
+            ctx.request_repaint();
         }
+    }
 
-        let previous = Draft::from_settings(&self.settings);
-        self.appearance_draft.apply_to(&mut self.settings);
-        if self.save() {
-            self.status = "Appearance saved".into();
+    fn save_appearance(&mut self) {
+        self.appearance_pending = false;
+        let result = if !self.appearance_draft.background.is_empty()
+            && self.background.is_none()
+            && !self.demo
+        {
+            Err("Could not load this image. Choose another file or remove it.".into())
+        } else if self.demo {
+            self.write_demo_appearance()
         } else {
-            previous.apply_to(&mut self.settings);
+            self.persist_appearance()
+        };
+        self.status = match &result {
+            Ok(()) => "Appearance saved".into(),
+            Err(error) => error.clone(),
+        };
+        self.appearance_feedback = Some(result);
+    }
+
+    fn persist_appearance(&mut self) -> Result<()> {
+        if !self.locked_error.is_empty() {
+            return Err(self.locked_error.clone());
         }
+        let vault = self.vault.as_ref().ok_or("Local storage is unavailable.")?;
+        let mut next = self.settings.clone();
+        self.appearance_draft.apply_to(&mut next);
+        vault.save(&next)?;
+        // Verify using the same encrypted file and decoder as the next launch.
+        self.settings = next;
+        if Draft::from_settings(&vault.load()?) != self.appearance_draft {
+            return Err("Could not verify the saved appearance. Please retry.".into());
+        }
+        Ok(())
     }
 
     fn write_demo_appearance(&self) -> Result<()> {
@@ -81,7 +133,7 @@ impl TrackerApp {
         ui.label(RichText::new("Appearance").size(18.0).family(fonts::bold()));
         ui.add_space(7.0);
         ui.label(
-            RichText::new("Selecting an image automatically matches the palette to its colors. You can also choose a palette below. Preview changes, then save to keep them on this computer.")
+            RichText::new("Selecting an image automatically matches the palette to its colors. You can also choose a palette below. Changes save automatically on this computer.")
                 .size(12.0)
                 .color(ui.visuals().weak_text_color()),
         );
@@ -186,11 +238,24 @@ impl TrackerApp {
                 self.appearance_draft = Draft::from_settings(&Settings::default());
             }
         });
+        if before != self.appearance_draft {
+            self.appearance_feedback = None;
+            self.appearance_pending = self.capture.is_none();
+        }
+        match &self.appearance_feedback {
+            Some(Ok(())) => {
+                ui.label("Appearance saved");
+            }
+            Some(Err(error)) => {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            None => {}
+        }
         if before.palette != self.appearance_draft.palette
             || before.color != self.appearance_draft.color
             || before.background != self.appearance_draft.background
         {
-            self.load_background(ctx);
+            self.apply_appearance(ctx);
         }
     }
     fn background_field(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
@@ -235,17 +300,13 @@ impl TrackerApp {
                 });
             });
         ui.label(
-            RichText::new("JPG, PNG or WebP. Preview changes, then save.")
+            RichText::new("JPG, PNG or WebP. Keep the image file in place.")
                 .size(12.0)
                 .color(ui.visuals().weak_text_color()),
         );
     }
     fn overlay_field(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            RichText::new("Image overlay")
-                .size(12.0)
-                .family(fonts::bold()),
-        );
+        ui.label(RichText::new("Opacity").size(12.0).family(fonts::bold()));
         let mut percent = (self.appearance_draft.dim as f32 / 2.55).round() as u8;
         ui.label(
             RichText::new(format!("{percent}%"))
@@ -260,7 +321,7 @@ impl TrackerApp {
                 .color(ui.visuals().weak_text_color()),
         );
     }
-    fn background_gallery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn background_gallery(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(18.0);
         ui.label("Find an operator");
         ui.add_space(6.0);
@@ -276,23 +337,16 @@ impl TrackerApp {
         let matches: Vec<_> = self
             .artwork
             .iter()
-            .filter(|item| {
-                item["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&query)
-            })
+            .filter(|item| query.is_empty() || item.name.to_lowercase().contains(&query))
             .collect();
         let compact = ctx.content_rect().width() <= 500.0;
         let gallery_height = if compact { 400.0 } else { 480.0 };
-        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical()
             .id_salt("background-picker")
             .min_scrolled_height(gallery_height)
             .max_height(gallery_height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
+            .show_fading(ui, |ui| {
                 let gap = if compact { 8.0 } else { 12.0 };
                 ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
                 let column_count = if compact {
@@ -309,23 +363,19 @@ impl TrackerApp {
                 for row in matches.chunks(column_count) {
                     ui.horizontal(|ui| {
                         for item in row {
-                            let name = item["name"].as_str().unwrap_or("");
-                            let file = item["image"].as_str().unwrap_or("");
-                            // The gallery uses bundled thumbnails; only the selected wallpaper is decoded in full.
-                            let thumbnail = assets().join(file.replace(".webp", "-thumb.webp"));
-                            let path = if thumbnail.exists() {
-                                thumbnail
-                            } else {
-                                assets().join(file)
-                            };
+                            let name = &item.name;
+                            let file = &item.image;
                             ui.allocate_ui_with_layout(
                                 Vec2::new(card_width, image_size.y + 32.0),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    if let Ok(url) = reqwest::Url::from_file_path(path) {
-                                        let uri = url.to_string();
+                                    let bounds =
+                                        egui::Rect::from_min_size(ui.cursor().min, image_size);
+                                    if ui.is_rect_visible(bounds)
+                                        && let Some(uri) = item.thumbnail_uri()
+                                    {
                                         let uv = match ctx
-                                            .try_load_image(&uri, egui::load::SizeHint::default())
+                                            .try_load_image(uri, egui::load::SizeHint::default())
                                         {
                                             Ok(egui::load::ImagePoll::Ready { image }) => cover_uv(
                                                 Vec2::new(
@@ -352,10 +402,12 @@ impl TrackerApp {
                                         {
                                             chosen = Some(format!("asset:{file}"));
                                         }
+                                    } else {
+                                        ui.allocate_space(image_size);
                                     }
                                     ui.label(RichText::new(name).size(13.0).color(
-                                        if self.appearance_draft.background
-                                            == format!("asset:{file}")
+                                        if self.appearance_draft.background.strip_prefix("asset:")
+                                            == Some(file.as_str())
                                         {
                                             self.accent
                                         } else {
@@ -374,36 +426,13 @@ impl TrackerApp {
         if let Some(path) = chosen {
             self.appearance_draft.background = path;
             self.appearance_draft.palette = 6;
-            self.load_background(ctx);
         }
     }
-    pub(super) fn load_background(&mut self, ctx: &egui::Context) {
-        self.background_key = self.appearance_draft.background.clone();
-        self.background = None;
-        let mut image_color = Settings::default().appearance_color;
-        if !self.appearance_draft.background.is_empty() {
-            let path = if let Some(file) = self.appearance_draft.background.strip_prefix("asset:") {
-                assets().join(file)
-            } else {
-                PathBuf::from(&self.appearance_draft.background)
-            };
-            match image::open(path) {
-                Ok(image) => {
-                    if self.appearance_draft.palette == 6 {
-                        image_color = sample_background_color(&image);
-                    }
-                    let rgba = image.thumbnail(1920, 1920).to_rgba8();
-                    self.background = Some(ctx.load_texture(
-                        "wallpaper",
-                        egui::ColorImage::from_rgba_unmultiplied(
-                            [rgba.width() as usize, rgba.height() as usize],
-                            rgba.as_raw(),
-                        ),
-                        egui::TextureOptions::LINEAR,
-                    ));
-                }
-                Err(_) => self.status = "Background could not be loaded.".into(),
-            }
+    pub(super) fn apply_appearance(&mut self, ctx: &egui::Context) {
+        // Palette drags can produce many updates per second. Keep the current
+        // texture and sampled color until a different wallpaper is selected.
+        if self.appearance_draft.background != self.background_key {
+            self.reload_wallpaper(ctx);
         }
         let base = match self.appearance_draft.palette {
             0 => [7, 11, 19],
@@ -411,7 +440,7 @@ impl TrackerApp {
             3 => [11, 33, 28],
             4 => [36, 20, 44],
             5 => self.appearance_draft.color,
-            6 => image_color,
+            6 => self.background_color.unwrap_or([23, 34, 56]),
             _ => [12, 16, 27],
         };
         let (h, s, l) = rgb_hsl(base);
@@ -460,29 +489,46 @@ impl TrackerApp {
         visuals.widgets.active.bg_fill = self.accent.gamma_multiply(0.35);
         visuals.widgets.hovered.bg_fill = self.accent.gamma_multiply(0.25);
         ctx.data_mut(|data| {
+            // Match the web palette's field-button color for the selected settings tab.
+            data.insert_temp(
+                egui::Id::new("settings-field-button"),
+                tone(0.23, 0.88, 0.8, 20.0),
+            );
             data.insert_temp(
                 egui::Id::new("settings-panel-color"),
                 tone(0.13, 0.98, 0.8, 10.0),
             )
         });
         ctx.set_visuals(visuals);
-        ctx.style_mut(|style| {
-            style.spacing.button_padding = Vec2::new(16.0, 11.0);
-            style.spacing.item_spacing = Vec2::new(12.0, 9.0);
-            style.spacing.interact_size.y = 36.0;
-            style.spacing.combo_height = 280.0;
-            style
-                .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
-            style.text_styles.insert(
-                egui::TextStyle::Button,
-                egui::FontId::new(13.0, fonts::bold()),
-            );
-            style.text_styles.insert(
-                egui::TextStyle::Heading,
-                egui::FontId::new(21.0, fonts::bold()),
-            );
-        });
+        ctx.request_repaint();
+    }
+
+    fn reload_wallpaper(&mut self, ctx: &egui::Context) {
+        self.background_key = self.appearance_draft.background.clone();
+        self.background = None;
+        self.background_color = None;
+        if !self.appearance_draft.background.is_empty() {
+            let path = if let Some(file) = self.appearance_draft.background.strip_prefix("asset:") {
+                assets().join(file)
+            } else {
+                PathBuf::from(&self.appearance_draft.background)
+            };
+            match image::open(path) {
+                Ok(image) => {
+                    self.background_color = Some(sample_background_color(&image));
+                    let rgba = image.thumbnail(1920, 1920).to_rgba8();
+                    self.background = Some(ctx.load_texture(
+                        "wallpaper",
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [rgba.width() as usize, rgba.height() as usize],
+                            rgba.as_raw(),
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                Err(_) => self.status = "Background could not be loaded.".into(),
+            }
+        }
     }
 }
 
@@ -504,7 +550,10 @@ fn sample_background_color(image: &image::DynamicImage) -> [u8; 3] {
     } else {
         image
     };
-    let sample = sample_canvas_pixels(source);
+    sampled_palette(&sample_canvas_pixels(source))
+}
+
+pub(super) fn sampled_palette(sample: &image::RgbaImage) -> [u8; 3] {
     let mut buckets = [HueBucket::default(); 36];
     let mut neutral_sum = 0.0;
     let mut visible_pixels = 0;
@@ -687,6 +736,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gallery_only_resolves_visible_thumbnails_and_reuses_paths() {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(480.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let _ = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.background_gallery(ui, ctx));
+            });
+        }
+        let resolved = app
+            .artwork
+            .iter()
+            .filter(|a| a.thumbnail.get().is_some())
+            .count();
+        assert!(resolved > 0 && resolved < app.artwork.len());
+        let first = &app.artwork[0];
+        let uri = first.thumbnail_uri().unwrap();
+        assert!(uri.ends_with("-thumb.webp"));
+        assert!(std::ptr::eq(uri, first.thumbnail_uri().unwrap()));
+        app.art_search = app.artwork.last().unwrap().name.clone();
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.background_gallery(ui, ctx));
+        });
+        assert!(app.artwork.last().unwrap().thumbnail.get().is_some());
+    }
+
+    #[test]
+    fn custom_color_drag_reuses_wallpaper_and_restores_image_palette() {
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_context(&ctx, true);
+        app.appearance_draft.background = "asset:endfield-backgrounds/1.webp".into();
+        app.appearance_draft.palette = 6;
+        app.apply_appearance(&ctx);
+        let texture = app.background.as_ref().unwrap().id();
+        let sampled = app.background_color.unwrap();
+        let image_accent = app.accent;
+        app.appearance_draft.palette = 5;
+        let start = Instant::now();
+        for step in 0..240 {
+            app.appearance_draft.color = [step, 90, 140];
+            app.apply_appearance(&ctx);
+            assert_eq!(app.background.as_ref().unwrap().id(), texture);
+            assert_eq!(app.background_color, Some(sampled));
+        }
+        eprintln!(
+            "240 palette updates with one texture: {:?}",
+            start.elapsed()
+        );
+        let custom = app.accent;
+        app.appearance_draft.color = [25, 220, 140];
+        app.apply_appearance(&ctx);
+        assert_ne!(app.accent, custom);
+        app.appearance_draft.palette = 6;
+        app.apply_appearance(&ctx);
+        assert_eq!(app.accent, image_accent);
+        assert_eq!(app.background.as_ref().unwrap().id(), texture);
+        app.appearance_draft.background.clear();
+        app.appearance_draft.palette = 1;
+        app.apply_appearance(&ctx);
+        assert!(app.background.is_none());
+        assert!(app.background_color.is_none());
+    }
+
+    #[test]
     fn background_sampling_matches_web_reference_colors() {
         // Expected colors come from the web sampler using these same 64 × 64 pixels.
         let fixtures = [
@@ -731,6 +850,108 @@ mod tests {
     }
 
     #[test]
+    fn clicking_reset_persists_without_a_second_save_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            Ok(Vault::with_key_provider(
+                dir.path().into(),
+                |_| Ok([42; 32]),
+            ))
+        };
+        open()
+            .unwrap()
+            .save(&Settings {
+                palette: 3,
+                background_dim: 230,
+                ..Default::default()
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_storage(&ctx, false, open);
+        let mut target = None;
+        for frame in 0..5 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1200.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            if frame >= 2 {
+                let pos = target.expect("Reset button");
+                input.events.push(egui::Event::PointerMoved(pos));
+                if frame >= 3 {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: frame == 3,
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.appearance(ui, ctx));
+                app.flush_appearance(ctx);
+            });
+            for shape in out.shapes {
+                if let egui::Shape::Text(t) = shape.shape
+                    && t.galley.text() == "Reset appearance"
+                {
+                    target = Some(t.visual_bounding_rect().center());
+                }
+            }
+        }
+        assert_eq!(app.appearance_feedback, Some(Ok(())));
+        drop(app);
+        let reopened = TrackerApp::with_storage(&egui::Context::default(), false, open);
+        assert_eq!(
+            reopened.appearance_draft,
+            Draft::from_settings(&Settings::default())
+        );
+    }
+
+    #[test]
+    fn encrypted_appearance_survives_refresh_save_and_restart() {
+        let storage = tempfile::tempdir().unwrap();
+        let open = || {
+            Ok(Vault::with_key_provider(storage.path().into(), |_| {
+                Ok([37; 32])
+            }))
+        };
+        let ctx = egui::Context::default();
+        let mut app = TrackerApp::with_storage(&ctx, false, open);
+        assert!(app.locked_error.is_empty());
+        app.appearance_draft = Draft {
+            palette: 6,
+            background: "asset:endfield-backgrounds/1.webp".into(),
+            dim: 89,
+            color: [65, 43, 21],
+        };
+        app.apply_appearance(&ctx);
+        app.appearance_pending = true;
+        app.flush_appearance(&ctx);
+        assert_eq!(app.appearance_feedback, Some(Ok(())));
+        let expected = app.appearance_draft.clone();
+        let accent = app.accent;
+        assert!(app.save());
+        drop(app);
+        let ctx = egui::Context::default();
+        let mut reopened = TrackerApp::with_storage(&ctx, false, open);
+        assert_eq!(reopened.appearance_draft, expected);
+        assert_eq!(reopened.accent, accent);
+        assert!(reopened.background.is_some());
+        reopened.appearance_draft.background.clear();
+        reopened.appearance_draft.palette = 5;
+        reopened.save_appearance();
+        assert_eq!(reopened.appearance_feedback, Some(Ok(())));
+        let custom = reopened.appearance_draft.clone();
+        drop(reopened);
+        let app = TrackerApp::with_storage(&egui::Context::default(), false, open);
+        assert_eq!(app.appearance_draft, custom);
+        assert!(app.background.is_none());
+    }
+
+    #[test]
     fn saved_demo_appearance_restores_after_reopening() {
         let storage = tempfile::tempdir().unwrap();
         let directory = storage.path().join("demo");
@@ -768,7 +989,7 @@ mod tests {
         let ctx = egui::Context::default();
         let settings = Settings::default();
         let mut draft = Draft::from_settings(&settings);
-        let mut percent = 65;
+        let mut percent = (draft.dim as f32 / 2.55).round() as u8;
         let mut rect = egui::Rect::NOTHING;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -806,6 +1027,6 @@ mod tests {
         );
         draft.dim = (percent as f32 * 2.55).round() as u8;
         assert_ne!(draft.dim, settings.background_dim);
-        assert_eq!(settings.background_dim, 166);
+        assert_eq!(settings.background_dim, 153);
     }
 }

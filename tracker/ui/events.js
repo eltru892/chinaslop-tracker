@@ -12,6 +12,13 @@ import {
   extractBackgroundColor,
 } from './shared.js';
 // Own the event timeline, filters, image colors, and details dialog on the Events page.
+const phase = (item, now) => (now < item.startAt ? 1 : now < item.endAt ? 0 : 2);
+function countdown(item, now) {
+  return now < item.startAt
+    ? eventCountdown(item.startAt, now).replace('Ends in', 'Starts in')
+    : eventCountdown(item.endAt, now);
+}
+
 export function initEvents({ enabled }) {
   // Other pages receive the same interface without binding listeners or loading calendars.
   if (!enabled) return { load: async () => {}, updateTimers: () => {} };
@@ -20,6 +27,7 @@ export function initEvents({ enabled }) {
   let renderedSignature = null;
   let eventTimers = [];
   let timelineClock = null;
+  let detailTimer = null;
   const eventServerOptions = {
     genshin: ['os_usa', 'os_euro', 'os_asia', 'os_cht'],
     hsr: ['prod_official_usa', 'prod_official_eur', 'prod_official_asia', 'prod_official_cht'],
@@ -125,11 +133,7 @@ export function initEvents({ enabled }) {
         `${GAME_NAMES[game]} · ${eventCategoryFor(game, item) === 'challenge' ? 'Challenge' : item.kind || 'Event'}`,
       ),
       createElement('p', '', `${format(item.startAt)} – ${format(item.endAt)} (server time)`),
-      createElement(
-        'p',
-        'eventCountdown',
-        eventCountdown(item.endAt, Date.now() + eventClockOffset),
-      ),
+      createElement('p', 'eventCountdown', countdown(item, Date.now() + eventClockOffset)),
     );
     for (const [url, label] of [
       [item.sourceUrl, 'Official notice'],
@@ -142,7 +146,15 @@ export function initEvents({ enabled }) {
         link.rel = 'noreferrer noopener';
         dialog.append(link);
       }
-    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    detailTimer = { item, node: dialog.querySelector('.eventCountdown') };
+    dialog.addEventListener(
+      'close',
+      () => {
+        detailTimer = null;
+        dialog.remove();
+      },
+      { once: true },
+    );
     document.body.append(dialog);
     dialog.showModal();
   }
@@ -236,11 +248,19 @@ export function initEvents({ enabled }) {
     const now = Date.now() + eventClockOffset,
       game = eventGame,
       calendar = eventCalendars.games?.[game] || {};
-    // Show ongoing entries with known end dates, ordered by the next ending event.
     const items = (calendar.events || [])
       .filter((item) => eventCategory === 'all' || eventCategoryFor(game, item) === eventCategory)
-      .filter((item) => item.startAt <= now && Number.isFinite(item.endAt) && item.endAt > now)
-      .sort((a, b) => a.endAt - b.endAt || a.name.localeCompare(b.name));
+      .filter((item) => Number.isFinite(item.endAt) && item.endAt > item.startAt)
+      .sort(
+        (a, b) =>
+          phase(a, now) - phase(b, now) ||
+          (phase(a, now) === 1
+            ? a.startAt - b.startAt
+            : phase(a, now) === 2
+              ? b.endAt - a.endAt
+              : a.endAt - b.endAt) ||
+          a.name.localeCompare(b.name),
+      );
     // Position calendar days in the selected game server timezone, not the device timezone.
     const offset = dailyResetInfo(game, calendar.region, now)?.utcOffsetHours ?? 0;
     const day = 86400000,
@@ -256,7 +276,7 @@ export function initEvents({ enabled }) {
       eventCategory,
       eventWindowOffset,
       start,
-      items.map((item) => [item.id, item.startAt, item.endAt]),
+      items.map((item) => [item.id, item.startAt, item.endAt, phase(item, now)]),
     ]);
     if (!force && signature === renderedSignature) return;
     eventTimers = [];
@@ -278,10 +298,6 @@ export function initEvents({ enabled }) {
     icon.width = 40;
     icon.height = 40;
     heading.append(icon, createElement('h3', '', GAME_NAMES[game]));
-    if (calendar.region)
-      heading.append(
-        createElement('span', 'timelineServer', `${serverName(game, calendar.region)} Server`),
-      );
     group.append(heading);
     if (calendar.error) group.append(createElement('p', 'error', calendar.error));
     if (calendar.note) group.append(createElement('p', 'eventSourceNote', calendar.note));
@@ -313,7 +329,7 @@ export function initEvents({ enabled }) {
     );
     scroll.dataset.view = viewKey;
     const surface = createElement('div', 'timelineSurface');
-    surface.style.width = `${days * dayWidth + 104}px`;
+    surface.style.width = `${days * dayWidth + 192}px`;
     surface.style.setProperty('--timeline-day-width', `${dayWidth}px`);
     const axis = createElement('div', 'timelineAxis');
     axis.style.width = `${days * dayWidth}px`;
@@ -360,11 +376,8 @@ export function initEvents({ enabled }) {
       bar.style.setProperty('--event-bar-color', colors[index % colors.length]);
       if (item.startAt + offset * 3600000 < start) bar.classList.add('continuesBefore');
       if (item.endAt + offset * 3600000 > end) bar.classList.add('continuesAfter');
-      bar.title = `${item.name} · ${eventCountdown(item.endAt, now)}. Click for dates and sources.`;
-      bar.setAttribute(
-        'aria-label',
-        `${item.name}. ${eventCountdown(item.endAt, now)}. View event details.`,
-      );
+      bar.title = `${item.name} · ${countdown(item, now)}. Click for dates and sources.`;
+      bar.setAttribute('aria-label', `${item.name}. ${countdown(item, now)}. View event details.`);
       if (item.imageUrl) {
         const image = createElement('img', 'timelineArt');
         image.alt = '';
@@ -372,15 +385,16 @@ export function initEvents({ enabled }) {
         image.decoding = 'async';
         image.referrerPolicy = 'no-referrer';
         attachEventThumbnail(bar, image, item.imageUrl);
-        bar.append(image);
+        const frame = createElement('span', 'timelineCrop');
+        const { x = 50, y = 40, zoom = 1 } = item.crop || {};
+        image.style.objectPosition = image.style.transformOrigin = x + '% ' + y + '%';
+        image.style.transform = 'scale(' + zoom + ')';
+        frame.append(image);
+        bar.append(frame);
       }
       bar.append(createElement('span', 'timelineBarTitle', item.name));
       bar.addEventListener('click', () => showEventDetails(game, item, offset));
-      const remaining = createElement(
-        'span',
-        'timelineRemaining',
-        eventCountdown(item.endAt, now).replace(/^Ends in /, ''),
-      );
+      const remaining = createElement('span', 'timelineRemaining', countdown(item, now));
       remaining.style.left = `${to + 9}px`;
       remaining.setAttribute('role', 'timer');
       eventTimers.push({ bar, remaining, item });
@@ -394,8 +408,8 @@ export function initEvents({ enabled }) {
         calendar.error
           ? 'Calendar unavailable.'
           : items.length
-            ? 'No ongoing events fall within these dates.'
-            : 'No ongoing entries in this category with a confirmed end date.',
+            ? 'No events fall within these dates.'
+            : 'No entries in this category with a confirmed end date.',
       );
       surface.append(empty);
     }
@@ -428,10 +442,9 @@ export function initEvents({ enabled }) {
       );
     group.append(footer);
     getElement('eventsGrid').replaceChildren(group);
-    scroll.scrollLeft = preserved ?? Math.max(0, nowX - scroll.clientWidth * 0.3);
+    scroll.scrollLeft =
+      preserved ?? Math.max(0, nowX + eventWindowOffset * dayWidth - scroll.clientWidth * 0.3);
     scroll.dataset.width = String(scroll.clientWidth);
-    getElement('eventsSummary').textContent =
-      `${items.length} ongoing ${items.length === 1 ? 'event' : 'events'}`;
     renderedSignature = signature;
   }
 
@@ -439,11 +452,12 @@ export function initEvents({ enabled }) {
   function updateEventTimers() {
     renderEvents();
     const now = Date.now() + eventClockOffset;
+    if (detailTimer) detailTimer.node.textContent = countdown(detailTimer.item, now);
     for (const { bar, remaining, item } of eventTimers) {
-      const countdown = eventCountdown(item.endAt, now);
-      remaining.textContent = countdown.replace(/^Ends in /, '');
-      bar.title = `${item.name} · ${countdown}. Click for dates and sources.`;
-      bar.setAttribute('aria-label', `${item.name}. ${countdown}. View event details.`);
+      const label = countdown(item, now);
+      remaining.textContent = label;
+      bar.title = `${item.name} · ${label}. Click for dates and sources.`;
+      bar.setAttribute('aria-label', `${item.name}. ${label}. View event details.`);
     }
     if (timelineClock) {
       const { line, start, offset, day, dayWidth } = timelineClock;
@@ -472,6 +486,7 @@ export function initEvents({ enabled }) {
       eventCalendars = data;
       eventClockOffset = Number.isFinite(data.serverTime) ? data.serverTime - Date.now() : 0;
       getElement('eventsMessage').textContent = '';
+      getElement('eventsSummary').textContent = '';
       renderEvents();
       // Paint the schedule immediately, then fill missing official artwork in the background.
       query.set('artwork', '1');
@@ -491,7 +506,7 @@ export function initEvents({ enabled }) {
     } catch (error) {
       if (sequence !== eventLoadSequence) return;
       getElement('eventsMessage').textContent = error.message;
-      if (!eventCalendars) getElement('eventsSummary').textContent = 'Calendars unavailable';
+      getElement('eventsSummary').textContent = eventCalendars ? '' : 'Calendars unavailable';
     }
   }
 

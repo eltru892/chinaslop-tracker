@@ -1,6 +1,8 @@
 use crate::{model::*, provider::*};
 use reqwest::header::HeaderValue;
 use serde_json::json;
+pub const ALREADY_CHECKED_IN: &str = "Already checked in";
+
 #[derive(Clone)]
 pub struct CheckResult {
     pub game: String,
@@ -90,7 +92,7 @@ fn hoyo(provider: &Provider, account: &Account, game: &str) -> Result<String> {
     );
     let status = checked(provider.request(&info, headers.clone(), None, false)?, true)?;
     match status["is_sign"].as_bool() {
-        Some(true) => return Ok("Already checked in".into()),
+        Some(true) => return Ok(ALREADY_CHECKED_IN.into()),
         Some(false) => {}
         None => return Err("Attendance status unavailable. Open the official page.".into()),
     }
@@ -142,7 +144,7 @@ fn skport(provider: &Provider, account: &Account, progress: Progress) -> Result<
     let url = format!("{SKPORT}{path}");
     let status = checked(provider.request(&url, headers()?, None, false)?, false)?;
     match status["hasToday"].as_bool() {
-        Some(true) => return Ok("Already checked in".into()),
+        Some(true) => return Ok(ALREADY_CHECKED_IN.into()),
         Some(false) => {}
         None => return Err("Attendance status unavailable. Open SKPORT.".into()),
     }

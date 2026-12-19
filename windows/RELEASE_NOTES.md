@@ -1,9 +1,10 @@
-## What's new in v1.1.1
+## What's new in v1.1.2
 
-- **Saved appearance survives demo-mode restarts.** The palette, background image, overlay, and custom color are kept in a separate demo preferences file.
-- **Background-derived palettes are closer to the web tracker.** The native app uses the web app's dominant-color sampling rules.
-- **Windows layout improvements.** Daily and Weekly cards have clearer progress bars, the Events timeline keeps its date header visible, and History adapts to narrower windows.
-- **Desktop polish.** Updated window controls, dialogs, background gallery, and app icon.
+- Restore the last saved progress at startup while fresh data loads. Appearance changes persist across restarts.
+- Improve custom color performance, scrolling, window borders and clickable controls.
+- Expand event coverage and improve timeline thumbnails for all four games.
+- Move sync and auto-refresh times to the footer, tighten header spacing and align the account selector with the action buttons.
+- Simplify History with bottom-only pagination and five daily entries per page. Remove repeated check-in messages and fix the refreshing label overlap.
 
 ## Download and run
 

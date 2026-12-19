@@ -9,7 +9,7 @@ TRACKER = ROOT / 'tracker'
 SOURCE_FILES = (
     'index.html', 'app.js', 'style.css', 'server.mjs', 'history.mjs',
     'history-dates.mjs', 'collector.mjs', 'check-in.mjs', 'auto-check-in.mjs',
-    'events.mjs', 'official-art.mjs', 'event-images.mjs', 'secrets.mjs', 'device-unlock.mjs',
+    'events.mjs', 'event-catalog.json', 'official-art.mjs', 'event-images.mjs', 'secrets.mjs', 'device-unlock.mjs',
     'hoyolab-settings.mjs', 'resource-time.mjs', 'package.json', 'config.example.json',
     'data/backgrounds.js',
 )

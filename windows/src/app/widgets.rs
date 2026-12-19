@@ -4,6 +4,15 @@ use super::*;
 pub(super) const TEXT: Color32 = Color32::from_rgb(237, 240, 250);
 pub(super) const MUTED: Color32 = Color32::from_rgb(155, 166, 192);
 
+pub(super) fn section_heading(ui: &mut egui::Ui, title: &str) {
+    ui.label(
+        RichText::new(title)
+            .size(21.0)
+            .extra_letter_spacing(-0.63)
+            .family(fonts::bold()),
+    );
+}
+
 pub(super) fn game_color(game: &str) -> Color32 {
     match game {
         "genshin" => Color32::from_rgb(232, 190, 113),
@@ -146,28 +155,56 @@ pub(super) fn tab_button(
     label: &str,
     selected: bool,
     accent: Color32,
+    width: f32,
+    compact: bool,
 ) -> egui::Response {
-    let color = if selected { accent } else { MUTED };
-    let response = ui.add(
-        egui::Button::new(
-            RichText::new(format!("     {label}"))
-                .size(13.0)
-                .family(fonts::semibold())
-                .color(color),
+    let height = if compact { 38.0 } else { 40.0 };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
         )
-        .fill(if selected {
-            accent.linear_multiply(0.2)
+    });
+    let visuals = ui.visuals();
+    let hovered = response.hovered();
+    if selected {
+        let fill = ui
+            .data(|data| data.get_temp::<Color32>(egui::Id::new("settings-field-button")))
+            .unwrap_or(visuals.widgets.hovered.bg_fill);
+        ui.painter().rect(
+            rect,
+            8,
+            fill,
+            visuals.widgets.inactive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
+        let ink = if visuals.dark_mode {
+            Color32::from_rgba_unmultiplied(245, 248, 255, 10)
         } else {
-            Color32::TRANSPARENT
-        })
-        .stroke(egui::Stroke::NONE)
-        .min_size(Vec2::new(0.0, 40.0)),
+            Color32::from_rgba_unmultiplied(20, 25, 35, 10)
+        };
+        ui.painter().rect_filled(rect, 8, ink);
+    }
+    let color = if selected || hovered {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let font = egui::FontId::new(if compact { 12.0 } else { 13.0 }, fonts::bold());
+    let text = ui.painter().layout_no_wrap(label.into(), font, color);
+    let left = rect.center().x - (text.size().x + 24.0) / 2.0;
+    let icon =
+        egui::Rect::from_min_size(egui::pos2(left, rect.center().y - 8.0), Vec2::splat(16.0));
+    paint_icon(ui, icon, label, accent);
+    ui.painter().galley(
+        egui::pos2(left + 24.0, rect.center().y - text.size().y / 2.0),
+        text,
+        color,
     );
-    let rect = egui::Rect::from_min_size(
-        response.rect.left_center() + Vec2::new(12.0, -8.0),
-        Vec2::splat(16.0),
-    );
-    paint_icon(ui, rect, label, color);
     response
 }
 
@@ -221,11 +258,8 @@ pub(super) fn action_button(
     } else {
         Color32::from_rgb(194, 203, 224)
     };
-    let color = if ui.is_enabled() {
-        ink
-    } else {
-        ink.gamma_multiply(0.5)
-    };
+    // The disabled UI already dims both the button and its contents.
+    let color = ink;
     let mut job = egui::text::LayoutJob::default();
     job.append(
         label,
@@ -236,7 +270,10 @@ pub(super) fn action_button(
             ..Default::default()
         },
     );
-    let mut button = egui::Button::new(job).min_size(Vec2::new(0.0, 38.0));
+    // A wrapped second line would start inside the reserved icon space.
+    let mut button = egui::Button::new(job)
+        .wrap_mode(egui::TextWrapMode::Extend)
+        .min_size(Vec2::new(0.0, 38.0));
     if let Some(accent) = accent {
         button = button.fill(accent);
     }
@@ -359,9 +396,59 @@ fn paint_icon(ui: &egui::Ui, rect: egui::Rect, label: &str, color: Color32) {
     }
 }
 
+/// Use the OS link-select pointer without overriding text, drag or resize cursors.
+pub(super) fn system_click_cursor(ctx: &egui::Context) {
+    if ctx.output(|o| o.cursor_icon != egui::CursorIcon::Default) {
+        return;
+    }
+    let hovered = ctx.interaction_snapshot(|i| i.hovered.clone());
+    if hovered.iter().any(|id| {
+        ctx.read_response(*id).is_some_and(|r| {
+            r.enabled() && r.hovered() && r.sense.senses_click() && !r.sense.senses_drag()
+        })
+    }) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pointer_respects_enabled_buttons_and_resize_edges() {
+        for (enabled, resize, expected) in [
+            (true, false, egui::CursorIcon::PointingHand),
+            (false, false, egui::CursorIcon::Default),
+            (true, true, egui::CursorIcon::ResizeHorizontal),
+        ] {
+            let ctx = egui::Context::default();
+            let mut pos = egui::Pos2::ZERO;
+            let mut cursor = egui::CursorIcon::Default;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    events: vec![egui::Event::PointerMoved(pos)],
+                    ..Default::default()
+                };
+                cursor = ctx
+                    .run(input, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            pos = ui
+                                .add_enabled(enabled, egui::Button::new("Save"))
+                                .rect
+                                .center();
+                            if resize {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                        });
+                        system_click_cursor(ctx);
+                    })
+                    .platform_output
+                    .cursor_icon;
+            }
+            assert_eq!(cursor, expected);
+        }
+    }
+
     #[test]
     fn cards_collapse_without_horizontal_overflow() {
         assert_eq!(columns_for(1360.0), 4);

@@ -6,13 +6,16 @@ pub(super) struct Capture {
     frames: usize,
     requested: bool,
 }
-const PAGES: [&str; 16] = [
+const PAGES: [&str; 19] = [
     "daily",
+    "checked-dashboard",
+    "refreshing",
     "weekly",
     "events",
     "history",
     "accounts",
     "appearance",
+    "custom-color",
     "security",
     "appearance-slider",
     "appearance-gallery",
@@ -31,6 +34,12 @@ impl Capture {
     pub(super) fn scroll_offset(&self) -> Option<f32> {
         if PAGES[self.stage % PAGES.len()] == "weekly" {
             return None;
+        }
+        if matches!(
+            PAGES[self.stage % PAGES.len()],
+            "events" | "history" | "daily"
+        ) {
+            return Some(0.0);
         }
         (self.frames < 2).then(|| {
             if self.gallery_open() {
@@ -70,7 +79,7 @@ impl TrackerApp {
         ctx.set_pixels_per_point(1.0);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, 1000.0)));
         self.page = match page {
-            "daily" => Page::Daily,
+            "daily" | "checked-dashboard" | "refreshing" => Page::Daily,
             "weekly" => Page::Weekly,
             "events" => Page::Events,
             "history" => Page::History,
@@ -103,11 +112,28 @@ impl TrackerApp {
         }
         self.scroll_to_weekly = page == "weekly";
         self.settings_tab = match page {
-            "appearance" | "appearance-slider" | "appearance-gallery" => 1,
+            "appearance" | "custom-color" | "appearance-slider" | "appearance-gallery" => 1,
             "security" => 2,
             _ => 0,
         };
-        self.status = "Ready to refresh".into();
+        if page == "custom-color" {
+            self.appearance_draft.background = "asset:endfield-backgrounds/1.webp".into();
+            self.appearance_draft.palette = 5;
+            self.appearance_draft.color = [33, 115, 93];
+            self.apply_appearance(ctx);
+        } else if !self.appearance_draft.background.is_empty() {
+            self.appearance_draft = appearance::Draft::from_settings(&Settings::default());
+            self.apply_appearance(ctx);
+        }
+        self.busy = page == "refreshing";
+        self.next_refresh =
+            Instant::now() + StdDuration::from_secs(if self.busy { 5400 } else { 1800 });
+        self.status = if self.busy {
+            "Starting refresh…"
+        } else {
+            "Ready to refresh"
+        }
+        .into();
         if let Some(snapshot) = self.snapshots.iter_mut().find(|s| s.game == "hsr")
             && snapshot.resources.len() == 1
         {
@@ -120,9 +146,20 @@ impl TrackerApp {
         self.appearance_draft.dim = if page == "appearance-slider" {
             217
         } else {
-            166
+            Settings::default().background_dim
         };
-        self.history_size = 3;
+        if page == "checked-dashboard" {
+            self.checks = GAMES
+                .iter()
+                .map(|game| CheckResult {
+                    game: (*game).into(),
+                    complete: true,
+                    message: check_in::ALREADY_CHECKED_IN.into(),
+                    link: String::new(),
+                })
+                .collect();
+            self.status = "Check-in: 4 / 4 confirmed".into();
+        }
         self.reload_history();
         if self.page == Page::Events {
             self.load_events(ctx);

@@ -4,7 +4,9 @@ mod dashboard;
 mod events;
 mod fonts;
 mod history;
+mod scroll;
 mod settings;
+use scroll::FadingScroll;
 mod shell;
 mod visual;
 mod widgets;
@@ -19,7 +21,6 @@ use chinaslop_tracker_windows::{
 use chrono::{Duration, Utc};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use fs2::FileExt;
-use serde_json::Value;
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -43,6 +44,8 @@ pub struct TrackerApp {
     capture: Option<visual::Capture>,
     settings: Settings,
     appearance_draft: appearance::Draft,
+    appearance_feedback: Option<Result<()>>,
+    appearance_pending: bool,
     demo_appearance_dir: Option<PathBuf>,
     vault: Option<Vault>,
     history: Option<History>,
@@ -72,7 +75,6 @@ pub struct TrackerApp {
     delete_confirmation: bool,
     history_profile: String,
     history_views: [history::Table; 2],
-    history_size: usize,
     events: Vec<Event>,
     event_game: String,
     event_region: String,
@@ -86,12 +88,15 @@ pub struct TrackerApp {
     event_detail: Option<Event>,
     background: Option<egui::TextureHandle>,
     background_key: String,
+    background_color: Option<[u8; 3]>,
     accent: Color32,
     art_search: String,
-    artwork: Vec<Value>,
+    artwork: Vec<appearance::Artwork>,
 }
 impl TrackerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "windows")]
+        window_chrome::round_corners(cc);
         let capture = visual::Capture::from_args();
         let mut app = Self::with_context(
             &cc.egui_ctx,
@@ -111,21 +116,30 @@ impl TrackerApp {
     }
 
     fn with_context(ctx: &egui::Context, demo: bool) -> Self {
+        Self::with_storage(ctx, demo, Vault::new)
+    }
+
+    fn with_storage(ctx: &egui::Context, demo: bool, open: impl FnOnce() -> Result<Vault>) -> Self {
         fonts::install(ctx);
         egui_extras::install_image_loaders(ctx);
         ctx.set_visuals(egui::Visuals::dark());
-        let mut style = (*ctx.style()).clone();
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(17.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(16.0));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Heading, egui::FontId::proportional(28.0));
-        style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        ctx.set_style(style);
+        ctx.style_mut(|style| {
+            style.spacing.button_padding = Vec2::new(16.0, 11.0);
+            style.spacing.item_spacing = Vec2::new(12.0, 9.0);
+            style.spacing.interact_size.y = 36.0;
+            style.spacing.combo_height = 280.0;
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+            style.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::new(13.0, fonts::bold()),
+            );
+            style.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::new(21.0, fonts::bold()),
+            );
+        });
         let (tx, rx) = mpsc::channel();
         let mut settings = Settings::default();
         let mut vault = None;
@@ -133,7 +147,7 @@ impl TrackerApp {
         let mut lock = None;
         let mut locked_error = String::new();
         if !demo {
-            match Vault::new().and_then(|v| {
+            match open().and_then(|v| {
                 let file = std::fs::OpenOptions::new()
                     .create(true)
                     .truncate(false)
@@ -184,6 +198,8 @@ impl TrackerApp {
         let mut app = Self {
             capture: None,
             appearance_draft: appearance::Draft::from_settings(&settings),
+            appearance_feedback: None,
+            appearance_pending: false,
             demo_appearance_dir: None,
             history_profile: settings.active_id.clone(),
             settings,
@@ -213,8 +229,7 @@ impl TrackerApp {
             credential_token: String::new(),
             skport_token: String::new(),
             delete_confirmation: false,
-            history_views: [history::Table::new(10), history::Table::new(3)],
-            history_size: 10,
+            history_views: [history::Table::new(5), history::Table::new(3)],
             events: vec![],
             event_game: "genshin".into(),
             event_region: String::new(),
@@ -228,6 +243,7 @@ impl TrackerApp {
             event_detail: None,
             background: None,
             background_key: String::new(),
+            background_color: None,
             accent: Color32::from_rgb(112, 221, 186),
             art_search: String::new(),
             artwork: serde_json::from_str(include_str!("../assets/backgrounds.json"))
@@ -246,9 +262,10 @@ impl TrackerApp {
             .filter(|region| servers(&app.event_game).contains(&region.as_str()))
             .cloned()
             .unwrap_or_default();
-        app.load_background(ctx);
+        app.apply_appearance(ctx);
         if app.settings.active().is_some() && !demo {
             app.page = Page::Daily;
+            app.restore_progress();
             app.refresh(ctx);
         }
         // Preview routes are only honored in demo mode: no credentials or real history are loaded.
@@ -379,13 +396,14 @@ impl TrackerApp {
                 ("Sample character banner", "Banner", 6),
                 ("Sample weapon banner", "Banner", 6),
                 ("Sample combat challenge", "Challenge", 9),
-                ("Sample login rewards", "Event", 13),
+                ("Upcoming login rewards", "Event", 13),
+                ("Recent challenge", "Challenge", -1),
             ]
             .into_iter()
             .map(|(name, category, days)| Event {
                 name: name.into(),
                 category: category.into(),
-                start: Utc::now() - Duration::days(3),
+                start: Utc::now() + Duration::days(if days == 13 { 2 } else { -3 }),
                 end: Utc::now() + Duration::days(days),
                 image: reqwest::Url::from_file_path(
                     assets().join(format!("{}-logo.png", self.event_game)),
@@ -395,6 +413,7 @@ impl TrackerApp {
                 source: String::new(),
             })
             .collect();
+            self.sort_events();
             self.event_resolved_region = servers(&self.event_game)[0].into();
             self.event_note = "Sample schedule".into();
             return;
@@ -453,10 +472,16 @@ impl TrackerApp {
         });
     }
 
-    fn show_calendar(&mut self, calendar: Calendar) {
+    fn show_calendar(&mut self, mut calendar: Calendar) {
+        event_feed::supplement(&self.event_game, &mut calendar, Utc::now());
         self.event_resolved_region = calendar.region;
         self.events = calendar.events;
+        self.sort_events();
         self.event_note = calendar.note;
+    }
+    fn sort_events(&mut self) {
+        self.events
+            .sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.name.cmp(&b.name)));
     }
     fn receive(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
@@ -467,7 +492,7 @@ impl TrackerApp {
                     if id != self.settings.active_id {
                         continue;
                     }
-                    let error = self
+                    let mut error = self
                         .history
                         .as_mut()
                         .and_then(|h| h.save_for_profile(&snapshots, &id).err());
@@ -477,13 +502,15 @@ impl TrackerApp {
                             .find(|s| s.game == *g && s.error.is_empty() && !s.nickname.is_empty())
                             .map(|s| s.nickname.clone())
                     });
-                    if let Some(name) = name {
-                        if let Some(account) =
+                    if let Some(name) = name
+                        && let Some(account) =
                             self.settings.accounts.iter_mut().find(|a| a.id == id)
-                        {
-                            account.name = name;
+                        && account.name != name
+                    {
+                        account.name = name;
+                        if !self.save() {
+                            error = Some(self.status.clone());
                         }
-                        self.save();
                     }
                     let failures = snapshots.iter().filter(|s| !s.error.is_empty()).count();
                     self.snapshots = snapshots;
@@ -521,7 +548,15 @@ impl TrackerApp {
                             self.show_calendar(calendar);
                         }
                         Err(error) => {
-                            self.event_note = error;
+                            if self.events.is_empty() {
+                                self.show_calendar(Calendar {
+                                    events: vec![],
+                                    region: self.event_region.clone(),
+                                    note: error,
+                                });
+                            } else {
+                                self.event_note = error;
+                            }
                             self.next_events = Instant::now() + StdDuration::from_secs(60);
                         }
                     }
@@ -529,6 +564,27 @@ impl TrackerApp {
             }
         }
     }
+    fn connected(&self, game: &str) -> bool {
+        self.settings.active().is_some_and(|a| {
+            if game == "endfield" {
+                !a.skport_token.is_empty()
+            } else {
+                !a.hoyo_id.is_empty() && !a.hoyo_token.is_empty()
+            }
+        })
+    }
+
+    fn restore_progress(&mut self) {
+        self.snapshots.clear();
+        if let Some(history) = &self.history
+            && let Ok(mut saved) = history.latest_for_profile(&self.settings.active_id)
+        {
+            saved.retain(|s| self.connected(&s.game));
+            saved.sort_by_key(|s| std::cmp::Reverse(s.observed_at));
+            self.snapshots = saved;
+        }
+    }
+
     fn change_account(&mut self, id: String, ctx: &egui::Context) {
         if self.busy {
             return;
@@ -538,7 +594,7 @@ impl TrackerApp {
         self.event_detail = None;
         self.settings.active_id = id;
         self.save();
-        self.snapshots.clear();
+        self.restore_progress();
         self.events.clear();
         self.checks.clear();
         self.clear_drafts();
@@ -571,24 +627,24 @@ impl TrackerApp {
                 view.page = 0;
             }
         }
-        let profile_name = self
-            .settings
-            .accounts
-            .iter()
-            .find(|account| account.id == self.history_profile)
-            .map(|account| account.name.clone())
-            .unwrap_or_default();
         for index in 0..2 {
-            let weekly = index == 1;
-            let table = &mut self.history_views[index];
-            if self.demo {
-                table.size = if self.capture.is_some() {
-                    3
-                } else {
-                    table.size
-                };
-                table.total = 24;
-                table.rows = (table.page * table.size..((table.page + 1) * table.size).min(24))
+            self.reload_history_table(index);
+        }
+    }
+    fn reload_history_table(&mut self, index: usize) {
+        let weekly = index == 1;
+        let table = &mut self.history_views[index];
+        if self.demo {
+            let profile_name = self
+                .settings
+                .accounts
+                .iter()
+                .find(|account| account.id == self.history_profile)
+                .map(|account| account.name.clone())
+                .unwrap_or_default();
+            table.total = 24;
+            table.set_rows(
+                (table.page * table.size..((table.page + 1) * table.size).min(24))
                     .flat_map(|i| {
                         let profile_name = profile_name.clone();
                         sample_snapshots().into_iter().map(move |mut s| {
@@ -597,19 +653,23 @@ impl TrackerApp {
                             (period(&s, weekly), s)
                         })
                     })
-                    .collect();
-            } else if let Some(history) = &self.history {
-                match history.read_profile_periods(
-                    &self.history_profile,
-                    weekly,
-                    table.page,
-                    table.size,
-                ) {
-                    Ok((rows, total)) => {
-                        table.rows = rows;
-                        table.total = total;
-                    }
-                    Err(error) => self.status = error,
+                    .collect(),
+            );
+        } else if let Some(history) = &self.history {
+            match history.read_profile_periods(
+                &self.history_profile,
+                weekly,
+                table.page,
+                table.size,
+            ) {
+                Ok((rows, total)) => {
+                    table.set_rows(rows);
+                    table.total = total;
+                }
+                Err(error) => {
+                    table.set_rows(Vec::new());
+                    table.total = 0;
+                    self.status = error;
                 }
             }
         }
@@ -639,7 +699,9 @@ impl eframe::App for TrackerApp {
             ctx.request_repaint_after(StdDuration::from_millis(250));
         }
         self.render_shell(ctx);
+        self.flush_appearance(ctx);
         self.show_check_dialog(ctx);
+        widgets::system_click_cursor(ctx);
         self.capture_frame(ctx);
     }
 }
@@ -674,6 +736,10 @@ fn game_image(ui: &egui::Ui, game: &str, side: f32) -> egui::Image<'static> {
     };
     crate::artwork::ui_image(ui, uri, bytes, Vec2::splat(side))
 }
+fn refresh_interval(minutes: u32) -> String {
+    format!("{}h {:02}m", minutes / 60, minutes % 60)
+}
+
 fn week_label(period: &str) -> String {
     chrono::NaiveDate::parse_from_str(period, "%Y-%m-%d")
         .map(|d| {

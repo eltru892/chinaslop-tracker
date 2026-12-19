@@ -92,7 +92,7 @@ test('server remembers after unlock, restarts unlocked, updates passwords, and r
   let child;
   let origin;
   for (const name of await fs.readdir(new URL('../../tracker/', import.meta.url))) {
-    if (name.endsWith('.mjs'))
+    if (name.endsWith('.mjs') || name === 'event-catalog.json')
       await fs.copyFile(new URL('../../tracker/' + name, import.meta.url), path.join(root, name));
   }
   // Test-only fake store: only synthetic passwords, in a disposable directory.

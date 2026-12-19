@@ -18,34 +18,41 @@ impl TrackerApp {
                 }
             });
         });
-        ui.add_space(12.0);
+        let compact = ctx.content_rect().width() <= 700.0;
+        let gap = if compact { 2.0 } else { 6.0 };
+        let spacing = ui.spacing().item_spacing.y;
+        ui.add_space(18.0 - spacing);
+        let surface = ui.visuals().widgets.inactive;
         egui::Frame::new()
-            .fill(ui.visuals().extreme_bg_color)
-            .stroke(egui::Stroke::new(1.0_f32, Color32::from_white_alpha(25)))
+            .fill(surface.bg_fill)
+            .stroke(surface.bg_stroke)
             .corner_radius(12)
             .inner_margin(5)
             .show(ui, |ui| {
-                ui.set_width(ui.available_width().min(500.0));
-                let width = (ui.available_width() - 10.0) / 3.0;
+                if !compact {
+                    ui.set_width(ui.available_width().min(498.0));
+                }
+                let width = (ui.available_width() - 2.0 * gap) / 3.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.spacing_mut().item_spacing.x = gap;
                     for (index, label) in ["Accounts", "Appearance", "Security"].iter().enumerate()
                     {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(width, 41.0),
-                            egui::Layout::top_down_justified(egui::Align::Center),
-                            |ui| {
-                                if tab_button(ui, label, self.settings_tab == index, self.accent)
-                                    .clicked()
-                                {
-                                    self.settings_tab = index;
-                                }
-                            },
-                        );
+                        if tab_button(
+                            ui,
+                            label,
+                            self.settings_tab == index,
+                            self.accent,
+                            width,
+                            compact,
+                        )
+                        .clicked()
+                        {
+                            self.settings_tab = index;
+                        }
                     }
                 });
             });
-        ui.add_space(22.0);
+        ui.add_space(24.0 - spacing);
         if !self.locked_error.is_empty() {
             ui.colored_label(Color32::LIGHT_RED, &self.locked_error);
             ui.label("Existing data has not been overwritten. Restore access to your OS credential store and restart.");
@@ -60,7 +67,7 @@ impl TrackerApp {
 
     fn account_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
-            self.account_selector(ui, ctx, "settings-account");
+            self.account_selector(ui, ctx, "settings-account", ui.available_width().min(320.0));
             if ui.button("Add account").clicked() {
                 let account = Account::default();
                 self.settings.active_id = account.id.clone();
@@ -144,21 +151,24 @@ impl TrackerApp {
                 .selected_text(if selected == 0 {
                     "Custom".into()
                 } else {
-                    interval_label(selected)
+                    refresh_interval(selected)
                 })
                 .show_ui(ui, |ui| {
                     for minutes in presets {
-                        ui.selectable_value(&mut selected, minutes, interval_label(minutes));
+                        ui.selectable_value(&mut selected, minutes, refresh_interval(minutes));
                     }
                     ui.selectable_value(&mut selected, 0, "Custom");
                 });
             self.custom_interval = selected == 0;
             if self.custom_interval {
-                ui.add(
-                    egui::DragValue::new(&mut self.settings.refresh_minutes)
-                        .range(1..=1440)
-                        .suffix(" min"),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.settings.refresh_minutes)
+                            .range(1..=1440)
+                            .suffix(" min"),
+                    );
+                    ui.label(refresh_interval(self.settings.refresh_minutes));
+                });
             } else {
                 self.settings.refresh_minutes = selected;
             }
@@ -391,16 +401,6 @@ impl TrackerApp {
             self.clear_drafts();
             self.refresh(ctx);
         }
-    }
-}
-
-fn interval_label(minutes: u32) -> String {
-    if minutes < 60 {
-        format!("{minutes} minutes")
-    } else if minutes == 60 {
-        "1 hour".into()
-    } else {
-        format!("{} hours", minutes / 60)
     }
 }
 

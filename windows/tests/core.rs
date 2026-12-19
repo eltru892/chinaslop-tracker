@@ -392,7 +392,7 @@ fn calendar_rejects_ambiguous_and_invalid_dates() {
 }
 
 #[test]
-fn calendars_require_active_end_dated_events() {
+fn calendars_include_recent_but_exclude_undated_and_distant_events() {
     let now = time("2026-11-09T12:00:00Z");
 
     let data = json!({
@@ -414,9 +414,9 @@ fn calendars_require_active_end_dated_events() {
 
     let list = events::normalize("genshin", &data, "os_usa", now).unwrap();
 
-    assert_eq!(list.len(), 1);
-
-    assert_eq!(list[0].name, "Active");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].name, "Ended");
+    assert_eq!(list[1].name, "Active");
 }
 
 #[test]
@@ -725,6 +725,16 @@ fn profile_history_groups_games_and_never_falls_back_to_other_profiles() {
         .unwrap();
     drop(store);
     let store = History::open(&path).unwrap();
+    let saved = store.latest_for_profile("a").unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(
+        saved
+            .iter()
+            .all(|s| s.uid == first.uid && s.observed_at == first.observed_at)
+    );
+    assert!(saved.iter().any(|s| s.game == "hsr"));
+    assert_eq!(store.latest_for_profile("b").unwrap()[0].uid, "second");
+    assert!(store.latest_for_profile("missing").unwrap().is_empty());
     assert_eq!(store.read_profile_periods("a", false, 0, 10).unwrap().1, 2);
 }
 
@@ -745,4 +755,70 @@ fn all_history_entries_are_not_capped_at_one_hundred() {
     let (page, _) = store.read_profile_periods("sample", false, 1, 25).unwrap();
     assert_eq!(page.len(), 25);
     assert_eq!(page[0].0, rows[25].0);
+}
+
+#[test]
+fn timeline_supplements_preserve_periods_and_timezones() {
+    let now = time("2026-12-17T00:00:00Z");
+    for (game, region) in [
+        ("genshin", "os_usa"),
+        ("hsr", "prod_official_usa"),
+        ("zzz", "prod_gf_us"),
+        ("endfield", "Asia"),
+    ] {
+        let mut cal = events::Calendar {
+            events: vec![],
+            region: region.into(),
+            note: String::new(),
+        };
+        events::supplement(game, &mut cal, now);
+        let count = cal.events.len();
+        assert!(count >= 2);
+        events::supplement(game, &mut cal, now);
+        assert_eq!(cal.events.len(), count);
+        assert!(cal.events.iter().all(|e| events::crop(game, e)[2] > 1.0));
+        if game == "endfield" {
+            assert_eq!(
+                cal.events
+                    .iter()
+                    .filter(|e| e.name == "Sanity Supply")
+                    .count(),
+                2
+            );
+        }
+    }
+    let post = json!({"post":{"post_id":"42","subject":"Reward Week Event Details","content":"Event Period 2026/12/15 04:00 (server time) - 2026/12/23 03:59 (UTC+8)"}});
+    let mut rows = vec![];
+    events::add_notices(
+        "hsr",
+        "prod_official_usa",
+        &mut rows,
+        &[post.clone(), post],
+        now,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].start, time("2026-12-15T09:00:00Z"));
+    assert_eq!(rows[0].end, time("2026-12-22T19:59:00Z"));
+}
+
+#[test]
+fn supply_fallback_uses_the_announced_regional_end() {
+    for (region, end) in [
+        ("Asia", "2027-01-06T20:00:00Z"),
+        ("Americas / Europe", "2027-01-06T22:00:00Z"),
+    ] {
+        let mut cal = events::Calendar {
+            events: vec![],
+            region: region.into(),
+            note: String::new(),
+        };
+        let now = time("2026-12-17T00:00:00Z");
+        events::supplement("endfield", &mut cal, now);
+        let next = cal
+            .events
+            .iter()
+            .find(|e| e.name == "Sanity Supply" && e.start > now)
+            .unwrap();
+        assert_eq!(next.end, time(end));
+    }
 }

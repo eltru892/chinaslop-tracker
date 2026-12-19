@@ -1,3 +1,4 @@
+import catalog from './event-catalog.json' with { type: 'json' };
 import { createHash } from 'node:crypto';
 import { hoyoHeaders } from './collector.mjs';
 import { createOfficialArtwork } from './official-art.mjs';
@@ -61,15 +62,16 @@ export function addAnnouncementImages(events, posts) {
     return event;
   });
 }
-export function ongoingEvents(events, now = Date.now()) {
+export function timelineEvents(events, now = Date.now()) {
   const unique = new Map();
   for (const item of events) {
     if (
       !item.name ||
       !item.startAt ||
-      item.startAt > now ||
+      !Number.isFinite(item.startAt) ||
+      item.startAt > now + 35 * 86400000 ||
       !Number.isFinite(item.endAt) ||
-      item.endAt <= now
+      item.endAt <= now - 30 * 86400000
     )
       continue;
     if (item.endAt != null && item.endAt <= item.startAt) continue;
@@ -217,14 +219,14 @@ export function normalizeHoyoEvents(game, data, now = Date.now(), region = '') {
         });
     }
   const unique = new Map();
-  for (const item of ongoingEvents(events, now)) {
+  for (const item of timelineEvents(events, now)) {
     const key =
       item.category === 'banner'
         ? `${item.id}:${item.startAt}:${item.endAt}`
         : `${titleKey(item.name)}:${item.startAt}:${item.endAt}`;
     if (!unique.has(key) || item.category === 'challenge') unique.set(key, item);
   }
-  return ongoingEvents([...unique.values()], now);
+  return timelineEvents([...unique.values()], now);
 }
 const ENDFIELD_NEWS = 'https://web-news.gryphline.com/api/bulletin';
 export const EVENT_SERVERS = {
@@ -233,6 +235,38 @@ export const EVENT_SERVERS = {
   zzz: ['prod_gf_us', 'prod_gf_eu', 'prod_gf_jp', 'prod_gf_sg'],
   endfield: ['Asia', 'Americas / Europe'],
 };
+export function withCatalog(game, events, region, now) {
+  const offset = dailyResetInfo(game, region, now)?.utcOffsetHours;
+  const parse = (s) => eventTimestamp(s) ?? Date.parse(s + 'Z') - offset * 3600000;
+  const merged = timelineEvents(events, now).map((entry) => ({ ...entry }));
+  for (const row of catalog[game] || []) {
+    const startAt = parse(row.start),
+      endAt = parse(row.endByRegion?.[region] || row.end);
+    const name = titleKey(row.name);
+    const match = merged.find((entry) => {
+      const title = titleKey(entry.name);
+      return (
+        entry.startAt < endAt &&
+        entry.endAt > startAt &&
+        (title.includes(name) || (title.length >= 8 && name.includes(title)))
+      );
+    });
+    if (match) {
+      match.imageUrl ||= row.imageUrl;
+      match.sourceUrl ||= row.sourceUrl;
+      if (match.imageUrl === row.imageUrl) match.crop = row.crop;
+    } else {
+      merged.push({
+        ...row,
+        id: 'notice:' + name + ':' + startAt,
+        startAt,
+        endAt,
+        kind: { event: 'Event', challenge: 'Challenge', banner: 'Banner' }[row.category],
+      });
+    }
+  }
+  return timelineEvents(merged, now);
+}
 function noticeLines(html) {
   return String(html || '')
     .replace(/<\/(?:p|div|h[1-6])>|<br\s*\/?>/gi, '\n')
@@ -297,52 +331,59 @@ export function officialEndfieldEvents(notices, region, now = Date.now()) {
       const nestedEvent = /^(\[[^\]]+\]) limited-time challenge event will/i.exec(line);
       if (nestedEvent) heading = nestedEvent[1] + ' Challenge Event';
       if (!/^(?:·\s*)?(?:Event Time|Availability|Season Update):/i.test(line) || !heading) continue;
-      let timing = line;
+      let periods = [line];
       if (!line.replace(/^(?:·\s*)?[^:]+:/, '').trim()) {
         const following = lines.slice(i + 1, i + 6),
           at = following.findIndex((text) => text === selected + ' Server:');
         if (at < 0) continue;
-        timing = following[at + 1] || '';
+        periods = [];
+        for (const range of lines.slice(i + at + 2)) {
+          if (/Server:$/i.test(range) || !dates(range).length) break;
+          periods.push(range);
+        }
       }
-      if (/Before (?:the next )?version update|ends after \d|maintenance$/i.test(timing)) continue;
-      const stamps = dates(timing);
-      let startAt, endAt;
-      if (stamps.length >= 2) [startAt, endAt] = stamps;
-      else if (
-        stamps.length === 1 &&
-        /^.*After \[.+\] version update\s*[–—-]/i.test(timing) &&
-        patchStart
-      ) {
-        startAt = patchStart;
-        endAt = stamps[0];
-      } else continue;
-      const shortName = /\[([^\]]+)\]/.exec(heading)?.[1] || heading;
-      const artNotice = notices.find(
-        (post) => post.cid !== notice.cid && titleKey(post.title).includes(titleKey(shortName)),
-      );
-      events.push({
-        id: `official:${notice.cid}:${titleKey(heading)}`,
-        name: heading,
-        startAt,
-        endAt,
-        kind: /headhunting/i.test(heading)
-          ? 'Headhunting banner'
-          : /issue/i.test(heading)
-            ? 'Arsenal banner'
+      for (const timing of periods) {
+        if (/Before (?:the next )?version update|ends after \d|maintenance$/i.test(timing))
+          continue;
+        const stamps = dates(timing);
+        let startAt, endAt;
+        if (stamps.length >= 2) [startAt, endAt] = stamps;
+        else if (
+          stamps.length === 1 &&
+          /^.*After \[.+\] version update\s*[–—-]/i.test(timing) &&
+          patchStart
+        ) {
+          startAt = patchStart;
+          endAt = stamps[0];
+        } else continue;
+        const shortName = /\[([^\]]+)\]/.exec(heading)?.[1] || heading;
+        const artNotice = notices.find(
+          (post) => post.cid !== notice.cid && titleKey(post.title).includes(titleKey(shortName)),
+        );
+        events.push({
+          id: `official:${notice.cid}:${titleKey(heading)}`,
+          name: heading,
+          startAt,
+          endAt,
+          kind: /headhunting/i.test(heading)
+            ? 'Headhunting banner'
+            : /issue/i.test(heading)
+              ? 'Arsenal banner'
+              : /challenge|echoes of war/i.test(heading)
+                ? 'Challenge'
+                : 'Event',
+          category: /headhunting|issue/i.test(heading)
+            ? 'banner'
             : /challenge|echoes of war/i.test(heading)
-              ? 'Challenge'
-              : 'Event',
-        category: /headhunting|issue/i.test(heading)
-          ? 'banner'
-          : /challenge|echoes of war/i.test(heading)
-            ? 'challenge'
-            : 'event',
-        imageUrl: eventImage(artNotice?.cover),
-        sourceUrl: `https://endfield.gryphline.com/en-us/news/${notice.cid}`,
-      });
+              ? 'challenge'
+              : 'event',
+          imageUrl: eventImage(artNotice?.cover),
+          sourceUrl: `https://endfield.gryphline.com/en-us/news/${notice.cid}`,
+        });
+      }
     }
   }
-  return ongoingEvents(events, now);
+  return timelineEvents(events, now);
 }
 async function loadOfficialEndfield(fetcher, region, now) {
   const query = new URLSearchParams({
@@ -395,12 +436,65 @@ function checked(body) {
     );
   return body.data;
 }
+// Only accept explicit, fully dated event periods. Maintenance-relative or
+// open-ended notices stay out of the calendar until an official end is known.
+export function announcementEvents(game, events, posts, region, now) {
+  const merged = [...events];
+  const stamp = /(\d{4}\/\d\d\/\d\d) (\d\d:\d\d)(?: \((server time|UTC[+-]\d{1,2})\))?/i;
+  const range = new RegExp(
+    'Event (?:Duration|Period)[〓: ]*' +
+      stamp.source +
+      ' *[–—-] *' +
+      stamp.source +
+      '(?![ (]*\\(UTC)',
+    'i',
+  );
+  const offset = dailyResetInfo(game, region, now)?.utcOffsetHours;
+  const time = (date, hour, zone) =>
+    Date.parse(date.replaceAll('/', '-') + 'T' + hour + ':00Z') -
+    (/^UTC/i.test(zone) ? Number(zone.slice(3)) : offset) * 3600000;
+  for (const { post, image_list } of posts) {
+    const id = String(post?.post_id);
+    if (!/^\d+$/.test(id)) continue;
+    const match = range.exec(cleanText(post.content));
+    if (!match) continue;
+    const startAt = time(...match.slice(1, 4)),
+      endAt = time(...match.slice(4));
+    const subject = cleanText(post.subject);
+    const name =
+      /^(?:Participate in )?["“]([^"”]+)["”]/i.exec(subject)?.[1] ||
+      subject.split(/ Event(?: Details|:| -|$)/i)[0];
+    const key = titleKey(name);
+    if (
+      key.length < 4 ||
+      merged.some(
+        (e) =>
+          e.startAt < endAt &&
+          e.endAt > startAt &&
+          (titleKey(e.name).includes(key) || key.includes(titleKey(e.name))),
+      )
+    )
+      continue;
+    merged.push({
+      id: 'post:' + id,
+      name,
+      startAt,
+      endAt,
+      category: 'event',
+      kind: 'Event',
+      imageUrl: eventImage(image_list?.[0]?.url || post.cover),
+      sourceUrl: 'https://www.hoyolab.com/article/' + id,
+    });
+  }
+  return timelineEvents(merged, now);
+}
+
 export function createEventService({ fetcher = fetch, clock = Date.now, ttl = 15 * 60000 } = {}) {
   const cache = new Map(),
     pending = new Map();
   const discoverArtwork = createOfficialArtwork({ fetcher, clock, ttl });
-  async function enrichArtwork(game, events) {
-    if (game !== 'endfield' && events.some((event) => !event.imageUrl)) {
+  async function enrichArtwork(game, events, region) {
+    if (game !== 'endfield') {
       // Public official announcement feeds: account cookies are never sent here.
       const feeds = await Promise.allSettled(
         [1, 2, 3].map((type) =>
@@ -416,9 +510,15 @@ export function createEventService({ fetcher = fetch, clock = Date.now, ttl = 15
           ).then(checked),
         ),
       );
-      events = addAnnouncementImages(
-        events,
-        feeds.flatMap((feed) => (feed.status === 'fulfilled' ? feed.value.list || [] : [])),
+      const posts = feeds.flatMap((feed) =>
+        feed.status === 'fulfilled' ? feed.value.list || [] : [],
+      );
+      events = announcementEvents(
+        game,
+        addAnnouncementImages(events, posts),
+        posts,
+        region,
+        clock(),
       );
       const news = feeds[2];
       if (
@@ -514,7 +614,8 @@ export function createEventService({ fetcher = fetch, clock = Date.now, ttl = 15
         if (game !== 'endfield' && (!cookie || !uid)) {
           games[game] = {
             source,
-            events: [],
+            region: region || EVENT_SERVERS[game][0],
+            events: withCatalog(game, [], region || EVENT_SERVERS[game][0], clock()),
             error: 'Unlock storage and connect HoYoLAB to load this calendar.',
             updatedAt: null,
             stale: false,
@@ -642,11 +743,17 @@ export function createEventService({ fetcher = fetch, clock = Date.now, ttl = 15
           events = savedArtwork.events;
         } else if (options.artwork !== false && !result.error) {
           const artwork = await cached(artworkKey, async () => ({
-            events: await enrichArtwork(game, events),
+            events: await enrichArtwork(game, events, result.region),
           }));
           if (!artwork.error) events = artwork.events;
         }
-        games[game] = { source, ...result, events: ongoingEvents(events, clock()) };
+        const resolved = result.region || region || EVENT_SERVERS[game][0];
+        games[game] = {
+          source,
+          ...result,
+          region: resolved,
+          events: withCatalog(game, events, resolved, clock()),
+        };
       }),
     );
     return { games, serverTime: clock() };

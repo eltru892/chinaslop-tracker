@@ -1,5 +1,5 @@
 // Public artwork catalog and palette presets; no account data.
-export const backgroundDefaults = { preset: 'default', color: '#172238', dim: 65, artwork: '' };
+export const backgroundDefaults = { preset: 'default', color: '#172238', dim: 60, artwork: '' };
 // Keep stable IDs so saved selections survive catalog reordering; thumbnails serve the picker.
 export const backgroundArtworks = [
   {

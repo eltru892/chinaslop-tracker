@@ -79,6 +79,7 @@ test('event ticks preserve elements while refreshing countdowns and rebuilding a
   const ui = initEvents({ enabled: true });
   await ui.load();
   const grid = get('eventsGrid');
+  assert.ok(!grid.querySelector('.timelineServer'));
   const bar = grid.querySelector('.timelineBar');
   const remaining = grid.querySelector('.timelineRemaining');
   const marker = grid.querySelector('.timelineNow');
@@ -100,11 +101,11 @@ test('event ticks preserve elements while refreshing countdowns and rebuilding a
   now += 60000;
   ui.updateTimers();
   assert.equal(grid.replacements, 2, 'event start must rebuild');
-  assert.equal(get('eventsSummary').textContent, '2 ongoing events');
+  assert.equal(get('eventsSummary').textContent, '');
   now += 60000;
   ui.updateTimers();
   assert.equal(grid.replacements, 3, 'event end must rebuild');
-  assert.equal(get('eventsSummary').textContent, '1 ongoing event');
+  assert.ok(grid.find((node) => node.textContent === 'Ended'));
   assert.equal(grid.querySelector('.timelineBarTitle').textContent, 'Starting event');
 
   now += 86400000;
@@ -117,7 +118,7 @@ test('event ticks preserve elements while refreshing countdowns and rebuilding a
   category.value = 'banner';
   category.listeners.change();
   assert.equal(grid.replacements, 6, 'filter change must rebuild');
-  assert.equal(get('eventsSummary').textContent, '0 ongoing events');
+  assert.ok(!grid.querySelector('.timelineBar'));
 });
 
 test('dashboard date labels advance without rebuilding unchanged cards', async (t) => {
@@ -214,6 +215,7 @@ test('history skips unchanged polls, reloads at boundaries, and retries failed p
   fail = false;
   await history.load(snapshot);
   assert.equal(requests, 15, 'failed pages must be retried on the next poll');
+  assert.equal(get('historyDailySize').value, '5');
   get('historyDailySize').value = '1';
   get('historyDailySize').listeners.change({ target: { value: '1' } });
   await new Promise((resolve) => setImmediate(resolve));

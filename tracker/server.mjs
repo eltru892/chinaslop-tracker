@@ -10,7 +10,6 @@ import { createAutoCheckInScheduler } from './auto-check-in.mjs';
 const checkIn = createCheckInService();
 import { createEventService } from './events.mjs';
 import { createEventImageLoader } from './event-images.mjs';
-const loadEventImage = createEventImageLoader();
 const getEventCalendars = createEventService();
 import { encryptSecrets, decryptSecrets, writeEncryptedFile, accountProfiles } from './secrets.mjs';
 import { cookieAccountId, updateHoyoSettings } from './hoyolab-settings.mjs';
@@ -21,6 +20,9 @@ const storageRoot = process.env.TRACKER_DATA_DIR
   ? path.resolve(process.env.TRACKER_DATA_DIR)
   : root;
 await fs.mkdir(storageRoot, { recursive: true });
+const loadEventImage = createEventImageLoader({
+  directory: path.join(storageRoot, 'data', 'event-art'),
+});
 const configPath = path.join(storageRoot, 'config.local.json');
 const secretsPath = path.join(storageRoot, 'secrets.enc.json');
 const historyStore = await openHistoryStore(path.join(storageRoot, 'data'));

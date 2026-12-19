@@ -16,53 +16,51 @@
         <div><h1>Chinaslop Tracker</h1></div>
       </div>
       <div class="headerTools">
-        <div class="topactions">
-          <button id="sync">
-            <svg
-              class="refreshIcon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              aria-hidden="true"
-            >
-              <path
-                d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 18 17"
-              /></svg
-            ><span id="syncLabel">Refresh</span>
-          </button>
-          <button id="checkIn" class="secondary" disabled>
-            <span aria-hidden="true">✓</span><span id="checkInLabel">Check in</span>
-          </button>
-          <button id="settingsToggle" class="secondary">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              aria-hidden="true"
-            >
-              <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" />
-              <path
-                d="m9 3-.7 3-2.6 1L3 6.2l-2 3.5L3.2 12 1 14.3l2 3.5 2.7-.8 2.6 1L9 21h6l.7-3 2.6-1 2.7.8 2-3.5-2.2-2.3L23 9.7l-2-3.5-2.7.8-2.6-1L15 3Z"
-                transform="translate(1 1) scale(.91)"
-              /></svg
-            >Settings
-          </button>
-        </div>
-        <div id="headerMainAccount">
-          <div id="accountProfileControl" class="accountProfileControl" hidden>
-            <select id="accountProfile" aria-label="Active saved account"></select>
+        <div class="headerAccountGroup">
+          <div class="topactions">
+            <button id="sync">
+              <svg
+                class="refreshIcon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                aria-hidden="true"
+              >
+                <path
+                  d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.5-1L20 9M4 15l2.4 3A7 7 0 0 0 18 17"
+                /></svg
+              ><span id="syncLabel">Refresh</span>
+            </button>
+            <button id="checkIn" class="secondary" disabled>
+              <span aria-hidden="true">✓</span><span id="checkInLabel">Check in</span>
+            </button>
+            <button id="settingsToggle" class="secondary">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                aria-hidden="true"
+              >
+                <path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z" />
+                <path
+                  d="m9 3-.7 3-2.6 1L3 6.2l-2 3.5L3.2 12 1 14.3l2 3.5 2.7-.8 2.6 1L9 21h6l.7-3 2.6-1 2.7.8 2-3.5-2.2-2.3L23 9.7l-2-3.5-2.7.8-2.6-1L15 3Z"
+                  transform="translate(1 1) scale(.91)"
+                /></svg
+              >Settings
+            </button>
           </div>
+          <div id="headerMainAccount">
+            <div id="accountProfileControl" class="accountProfileControl" hidden>
+              <select id="accountProfile" aria-label="Active saved account"></select>
+            </div>
+          </div>
+          <div id="historyAccounts" class="historyAccounts" aria-label="History accounts"></div>
         </div>
-        <div id="historyAccounts" class="historyAccounts" aria-label="History accounts"></div>
         <p id="refreshStatus" class="refreshStatus" role="status" aria-live="polite">
           Ready to refresh
         </p>
-        <div class="syncstatus">
-          <span id="synced">No sync yet</span
-          ><span id="nextRefresh" role="timer" aria-live="off">Checking auto refresh…</span>
-        </div>
       </div>
     </header>
     <nav class="dashboardnav" aria-label="Dashboard sections">
@@ -469,8 +467,8 @@
               ></label
             >
             <label
-              >Image overlay <span id="backgroundDimValue">65%</span
-              ><input id="backgroundDim" type="range" min="0" max="90" step="5" value="65" /><span
+              >Opacity <span id="backgroundDimValue">60%</span
+              ><input id="backgroundDim" type="range" min="0" max="90" step="5" value="60" /><span
                 >Keeps text readable over your image.</span
               ></label
             >
@@ -519,7 +517,7 @@
       <section id="daily">
         <div class="sectiontitle">
           <div class="sectionHeading">
-            <div><h2>Daily progress</h2></div>
+            <div><h2>Daily Progress</h2></div>
           </div>
           <p id="todayLabel" class="muted"></p>
         </div>
@@ -528,7 +526,7 @@
       <section id="weekly">
         <div class="sectiontitle">
           <div class="sectionHeading">
-            <div><h2>Weekly progress</h2></div>
+            <div><h2>Weekly Progress</h2></div>
           </div>
           <p id="weekLabel" class="muted"></p>
         </div>
@@ -536,7 +534,7 @@
       </section>
       <section id="events" hidden>
         <div class="sectiontitle">
-          <div><h2>Ongoing events</h2></div>
+          <div><h2>Event timeline</h2></div>
           <span id="eventsSummary" class="muted" role="status">Loading calendars…</span>
         </div>
         <p id="eventsMessage" class="eventsMessage" role="status"></p>
@@ -548,46 +546,21 @@
             <div><h2>History</h2></div>
           </div>
         </div>
-        <p class="historyAccountHint">
-          Choose a saved profile to view all its games. Refresh a profile to link its existing game
-          history. History is kept for 365 days.
-        </p>
         <h3 id="historyDailyHeading" class="historytitle">Daily</h3>
-        <nav id="historyDailyControls" class="historyControls" aria-label="Daily history pages">
+        <div id="history" class="history"></div>
+        <nav id="historyDailyBottom" class="historyBottom" aria-label="Daily history bottom pages">
           <label class="historyPageSize"
             >Entries per page
             <select id="historyDailySize">
               <option value="1">1</option>
               <option value="3">3</option>
-              <option value="5">5</option>
-              <option value="10" selected>10</option>
+              <option value="5" selected>5</option>
+              <option value="10">10</option>
               <option value="25">25</option>
               <option value="all">All</option>
             </select></label
           >
-          <div class="historyPager">
-            <button
-              id="historyDailyPrev"
-              class="secondary pageArrow"
-              aria-label="Previous daily history page"
-              aria-controls="history"
-            >
-              ←</button
-            ><span id="historyDailyStatus" class="historyPageStatus" role="status"></span
-            ><button
-              id="historyDailyNext"
-              class="secondary pageArrow"
-              aria-label="Next daily history page"
-              aria-controls="history"
-            >
-              →
-            </button>
-          </div>
-        </nav>
-        <div id="history" class="history"></div>
-        <nav id="historyDailyBottom" class="historyBottom" aria-label="Daily history bottom pages">
-          <span id="historyDailyRange" class="historyRange"></span>
-          <div class="historyPager">
+          <div id="historyDailyBottomPager" class="historyPager">
             <button
               id="historyDailyBottomPrev"
               class="secondary pageArrow"
@@ -595,7 +568,7 @@
               aria-controls="history"
             >
               ←</button
-            ><span id="historyDailyBottomStatus" class="historyPageStatus"></span
+            ><span id="historyDailyBottomStatus" class="historyPageStatus" role="status"></span
             ><button
               id="historyDailyBottomNext"
               class="secondary pageArrow"
@@ -607,7 +580,12 @@
           </div>
         </nav>
         <h3 id="historyWeeklyHeading" class="historytitle">Weekly</h3>
-        <nav id="historyWeeklyControls" class="historyControls" aria-label="Weekly history pages">
+        <div id="weeklyHistory" class="history"></div>
+        <nav
+          id="historyWeeklyBottom"
+          class="historyBottom"
+          aria-label="Weekly history bottom pages"
+        >
           <label class="historyPageSize"
             >Entries per page
             <select id="historyWeeklySize">
@@ -619,33 +597,7 @@
               <option value="all">All</option>
             </select></label
           >
-          <div class="historyPager">
-            <button
-              id="historyWeeklyPrev"
-              class="secondary pageArrow"
-              aria-label="Previous weekly history page"
-              aria-controls="weeklyHistory"
-            >
-              ←</button
-            ><span id="historyWeeklyStatus" class="historyPageStatus" role="status"></span
-            ><button
-              id="historyWeeklyNext"
-              class="secondary pageArrow"
-              aria-label="Next weekly history page"
-              aria-controls="weeklyHistory"
-            >
-              →
-            </button>
-          </div>
-        </nav>
-        <div id="weeklyHistory" class="history"></div>
-        <nav
-          id="historyWeeklyBottom"
-          class="historyBottom"
-          aria-label="Weekly history bottom pages"
-        >
-          <span id="historyWeeklyRange" class="historyRange"></span>
-          <div class="historyPager">
+          <div id="historyWeeklyBottomPager" class="historyPager">
             <button
               id="historyWeeklyBottomPrev"
               class="secondary pageArrow"
@@ -653,7 +605,7 @@
               aria-controls="weeklyHistory"
             >
               ←</button
-            ><span id="historyWeeklyBottomStatus" class="historyPageStatus"></span
+            ><span id="historyWeeklyBottomStatus" class="historyPageStatus" role="status"></span
             ><button
               id="historyWeeklyBottomNext"
               class="secondary pageArrow"
@@ -667,9 +619,16 @@
       </section>
     </main>
     <footer>
-      <span class="footerBrand"
-        ><img src="/assets/logo.png" alt="" width="28" height="28" /> Chinaslop Tracker</span
-      ><span>Snapshots from HoYoLAB &amp; SKPORT · Game data may update with a delay.</span>
+      <div class="footerIdentity">
+        <span class="footerBrand">
+          <img src="/assets/logo.png" alt="" width="28" height="28" /> Chinaslop Tracker
+        </span>
+        <span>Snapshots from HoYoLAB &amp; SKPORT · Game data may update with a delay.</span>
+      </div>
+      <div class="syncstatus">
+        <span id="synced">No sync yet</span>
+        <span id="nextRefresh" role="timer" aria-live="off">Checking auto refresh…</span>
+      </div>
     </footer>
     <script src="/app.js" type="module"></script>
   </body>

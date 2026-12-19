@@ -50,7 +50,6 @@ impl TrackerApp {
                         Color32::from_black_alpha(self.appearance_draft.dim),
                     );
                 }
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt("main-page")
                     .auto_shrink([false, false]);
@@ -63,7 +62,7 @@ impl TrackerApp {
                 } else {
                     scroll
                 };
-                scroll.show(ui, |ui| {
+                scroll.show_fading(ui, |ui| {
                     let page_width = ui.available_width();
                     // Float positioning avoids egui's i8 margin limit on ultrawide displays.
                     let margin = ((page_width - 1376.0) / 2.0).max(if page_width <= 500.0 {
@@ -87,8 +86,12 @@ impl TrackerApp {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 self.header(ui, ctx);
 
+                                // Balance the visible gap above the tabs with the space below
+                                // their underline, accounting for the heading row's padding.
+                                let wide_header = ui.available_width() > 986.0;
+                                ui.add_space(5.0);
                                 self.navigation(ui, ctx);
-                                ui.add_space(32.0);
+                                ui.add_space(if wide_header { 18.0 } else { 9.0 });
                                 if !self.locked_error.is_empty() {
                                     ui.colored_label(Color32::LIGHT_RED, &self.locked_error);
                                 }
@@ -129,21 +132,8 @@ impl TrackerApp {
                                         Page::Settings => unreachable!(),
                                     }
                                 }
-                                ui.add_space(32.0);
-                                ui.separator();
-                                ui.horizontal(|ui| {
-                                    ui.add(crate::artwork::ui_image(
-                                        ui,
-                                        "footer-logo",
-                                        include_bytes!("../../assets/logo.png"),
-                                        Vec2::splat(28.0),
-                                    ));
-                                    ui.label(
-                                        RichText::new("Chinaslop Tracker")
-                                            .size(13.0)
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                });
+                                ui.add_space(20.0);
+                                self.footer(ui);
                             });
                     });
                 });
@@ -154,16 +144,18 @@ impl TrackerApp {
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if ui.available_width() > 986.0 {
             let rect = ui
-                .allocate_exact_size(Vec2::new(ui.available_width(), 151.0), egui::Sense::hover())
+                .allocate_exact_size(Vec2::new(ui.available_width(), 114.0), egui::Sense::hover())
                 .0;
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(egui::Rect::from_min_size(rect.min, Vec2::new(700.0, 108.0))),
                 |ui| self.brand(ui),
             );
+            // Leave room for the longer busy label alongside Check in and Settings.
+            let action_width = 400.0;
             let actions = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 360.0, rect.top() + 6.0),
-                Vec2::new(360.0, 145.0),
+                egui::pos2(rect.right() - action_width, rect.top()),
+                Vec2::new(action_width, 114.0),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(actions), |ui| {
                 self.header_actions(ui, ctx)
@@ -171,7 +163,7 @@ impl TrackerApp {
             ui.advance_cursor_after_rect(rect);
         } else {
             self.brand(ui);
-            ui.add_space(18.0);
+            ui.add_space(12.0);
             self.header_actions(ui, ctx);
         }
     }
@@ -230,81 +222,78 @@ impl TrackerApp {
             egui::Align::Min
         };
         ui.with_layout(egui::Layout::top_down(alignment), |ui| {
-            ui.spacing_mut().item_spacing.y = 9.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
             let row = if align_right {
                 egui::Layout::right_to_left(egui::Align::Center)
             } else {
                 egui::Layout::left_to_right(egui::Align::Center)
             };
-            let mut settings_right = ui.max_rect().right();
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 41.0),
-                row.with_main_wrap(true),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 9.0;
-                    // Reverse insertion in RTL layout, keeping the visible action order unchanged.
-                    for action in if align_right { [2, 1, 0] } else { [0, 1, 2] } {
-                        match action {
-                            0 => {
-                                ui.add_enabled_ui(
-                                    !self.busy && self.locked_error.is_empty(),
-                                    |ui| {
-                                        if action_button(
-                                            ui,
-                                            if self.busy {
-                                                "Refreshing…"
-                                            } else {
-                                                "Refresh"
-                                            },
-                                            "Refresh",
-                                            Some(self.accent),
-                                        )
-                                        .clicked()
-                                        {
-                                            self.refresh(ctx);
-                                        }
-                                    },
-                                );
-                            }
-                            1 => {
-                                if ui
-                                    .add_enabled_ui(
-                                        !self.busy
-                                            && self.locked_error.is_empty()
-                                            && !self.demo
-                                            && self.settings.active().is_some(),
-                                        |ui| action_button(ui, "Check in", "Check in", None),
-                                    )
-                                    .inner
-                                    .clicked()
-                                {
-                                    self.check_in(ctx, true);
+            let buttons = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 41.0),
+                    row.with_main_wrap(true),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 9.0;
+                        // Reverse insertion in RTL layout, keeping the visible action order unchanged.
+                        for action in if align_right { [2, 1, 0] } else { [0, 1, 2] } {
+                            match action {
+                                0 => {
+                                    ui.add_enabled_ui(
+                                        !self.busy && self.locked_error.is_empty(),
+                                        |ui| {
+                                            if action_button(
+                                                ui,
+                                                if self.busy {
+                                                    "Refreshing…"
+                                                } else {
+                                                    "Refresh"
+                                                },
+                                                "Refresh",
+                                                Some(self.accent),
+                                            )
+                                            .clicked()
+                                            {
+                                                self.refresh(ctx);
+                                            }
+                                        },
+                                    );
                                 }
-                            }
-                            _ => {
-                                let settings_button =
-                                    action_button(ui, "Settings", "Settings", None);
-                                settings_right = settings_button.rect.right();
-                                if settings_button.clicked() {
-                                    if self.page == Page::Settings {
-                                        self.page = self.previous_page;
-                                    } else {
-                                        self.previous_page = self.page;
-                                        self.page = Page::Settings;
+                                1 => {
+                                    if ui
+                                        .add_enabled_ui(
+                                            !self.busy
+                                                && self.locked_error.is_empty()
+                                                && !self.demo
+                                                && self.settings.active().is_some(),
+                                            |ui| action_button(ui, "Check in", "Check in", None),
+                                        )
+                                        .inner
+                                        .clicked()
+                                    {
+                                        self.check_in(ctx, true);
+                                    }
+                                }
+                                _ => {
+                                    let settings_button =
+                                        action_button(ui, "Settings", "Settings", None);
+                                    if settings_button.clicked() {
+                                        if self.page == Page::Settings {
+                                            self.page = self.previous_page;
+                                        } else {
+                                            self.previous_page = self.page;
+                                            self.page = Page::Settings;
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                },
-            );
-            let selector_width = ui.available_width().min(320.0);
+                        ui.min_rect()
+                    },
+                )
+                .inner;
             let selector_rect = egui::Rect::from_min_size(
-                egui::pos2(
-                    (settings_right - selector_width).max(ui.max_rect().left()),
-                    ui.cursor().top(),
-                ),
-                Vec2::new(selector_width, 0.0),
+                egui::pos2(buttons.left(), ui.cursor().top()),
+                Vec2::new(buttons.width(), 0.0),
             );
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -316,71 +305,86 @@ impl TrackerApp {
                     {
                         self.history_selector(ui);
                     } else {
-                        self.account_selector(ui, ctx, "header-account");
+                        self.account_selector(ui, ctx, "header-account", buttons.width());
                     }
                 },
             );
-            if align_right {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&self.status)
-                            .size(13.0)
-                            .color(Color32::from_rgb(194, 203, 224)),
-                    )
-                    .wrap(),
-                );
-            } else {
-                ui.add_space(9.0);
-            }
-            let synced = self
-                .snapshots
-                .iter()
-                .filter(|s| s.error.is_empty())
-                .max_by_key(|s| s.observed_at)
-                .map(|s| {
-                    format!(
-                        "Synced {}",
-                        s.observed_at.with_timezone(&chrono::Local).format("%H:%M")
-                    )
-                })
-                .unwrap_or_else(|| "No sync yet".into());
-            let countdown = format!(
-                "Next auto refresh in {}m",
-                self.next_refresh
-                    .saturating_duration_since(Instant::now())
-                    .as_secs()
-                    .div_ceil(60)
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 16.0),
-                egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let has_timer = self.settings.active().is_some() || self.demo;
-                    if has_timer {
-                        ui.label(
-                            RichText::new(&countdown)
-                                .size(12.0)
-                                .color(Color32::from_rgb(184, 173, 207)),
-                        );
-                    }
-                    ui.label(
-                        RichText::new(synced)
-                            .size(12.0)
-                            .color(Color32::from_rgb(121, 135, 167)),
-                    );
-                    if !align_right {
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(&self.status)
-                                    .size(13.0)
-                                    .color(Color32::from_rgb(194, 203, 224)),
-                            );
-                        });
-                    }
-                },
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&self.status)
+                        .size(13.0)
+                        .color(Color32::from_rgb(194, 203, 224)),
+                )
+                .wrap(),
             );
         });
+    }
+
+    fn footer(&self, ui: &mut egui::Ui) {
+        let compact = ui.available_width() < 460.0;
+        ui.horizontal(|ui| {
+            ui.add(crate::artwork::ui_image(
+                ui,
+                "footer-logo",
+                include_bytes!("../../assets/logo.png"),
+                Vec2::splat(28.0),
+            ));
+            ui.label(
+                RichText::new("Chinaslop Tracker")
+                    .size(13.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+
+            if !compact {
+                self.footer_timers(ui);
+            }
+        });
+        if compact {
+            self.footer_timers(ui);
+        }
+    }
+
+    fn footer_timers(&self, ui: &mut egui::Ui) {
+        let synced = self
+            .snapshots
+            .iter()
+            .filter(|s| s.error.is_empty())
+            .max_by_key(|s| s.observed_at)
+            .map(|s| {
+                format!(
+                    "Synced {}",
+                    s.observed_at.with_timezone(&chrono::Local).format("%H:%M")
+                )
+            })
+            .unwrap_or_else(|| "No sync yet".into());
+        let remaining = self.next_refresh.saturating_duration_since(Instant::now());
+        let minutes = remaining.as_millis().div_ceil(60_000) as u32;
+        let countdown = if minutes == 0 {
+            "Auto refresh due…".into()
+        } else {
+            format!("Next auto refresh in {}", refresh_interval(minutes))
+        };
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 16.0),
+            egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let has_timer = self.settings.active().is_some() || self.demo;
+                if has_timer {
+                    ui.label(
+                        RichText::new(&countdown)
+                            .size(12.0)
+                            .color(Color32::from_rgb(184, 173, 207)),
+                    );
+                }
+                ui.label(
+                    RichText::new(synced)
+                        .size(12.0)
+                        .color(Color32::from_rgb(121, 135, 167)),
+                );
+            },
+        );
     }
     fn navigation(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let before = self.page;
@@ -434,12 +438,19 @@ impl TrackerApp {
         }
     }
 
-    pub(super) fn account_selector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, id: &str) {
+    pub(super) fn account_selector(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        id: &str,
+        width: f32,
+    ) {
         ui.add_enabled_ui(!self.busy && self.locked_error.is_empty(), |ui| {
             ui.spacing_mut().button_padding.y = 14.0;
             let mut selected = self.settings.active_id.clone();
             egui::ComboBox::from_id_salt(id)
-                .width(ui.available_width().min(320.0))
+                .width(width)
+                .truncate()
                 .height(46.0)
                 .selected_text(self.settings.active().map(|a| a.name.as_str()).unwrap_or(
                     if self.demo {
@@ -457,5 +468,104 @@ impl TrackerApp {
                 self.change_account(selected, ctx);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_intervals_show_hours_and_minutes() {
+        for (minutes, expected) in [
+            (5, "0h 05m"),
+            (60, "1h 00m"),
+            (90, "1h 30m"),
+            (1440, "24h 00m"),
+        ] {
+            assert_eq!(refresh_interval(minutes), expected);
+        }
+    }
+
+    #[test]
+    fn refresh_label_stays_beside_the_icon_in_both_header_layouts() {
+        for width in [480.0, 1064.0, 1440.0] {
+            let ctx = egui::Context::default();
+            let mut app = TrackerApp::with_context(&ctx, true);
+            for busy in [false, true] {
+                app.busy = busy;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(width, 900.0),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.header(ui, ctx));
+                });
+                let mut baseline = None;
+                let mut bounds = egui::Rect::NOTHING;
+                for label in [
+                    if busy { "Refreshing…" } else { "Refresh" },
+                    "Check in",
+                    "Settings",
+                ] {
+                    let text = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                            _ => None,
+                        })
+                        .expect("header action label");
+                    assert_eq!(text.galley.rows.len(), 1, "{label} wrapped at {width}");
+                    let row = &text.galley.rows[0];
+                    let start = text.pos.x + row.rect_without_leading_space().left();
+                    let button = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.height() < 50.0
+                                    && r.rect.contains(egui::pos2(start, text.pos.y + 5.0)) =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("header button background");
+                    assert!(
+                        start >= button.left() + 39.0,
+                        "{label} overlaps the icon at {width}"
+                    );
+                    bounds = bounds.union(button);
+                    let y = *baseline.get_or_insert(button.center().y);
+                    assert!(
+                        (button.center().y - y).abs() < 1.0,
+                        "action row wrapped at {width}"
+                    );
+                }
+                let selector = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(r)
+                            if r.rect.top() > bounds.bottom()
+                                && r.rect.width() > 200.0
+                                && r.rect.height() < 60.0 =>
+                        {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("selector");
+                assert!(
+                    (bounds.left() - selector.left()).abs() < 1.0
+                        && (bounds.right() - selector.right()).abs() < 1.0,
+                    "{bounds:?} vs {selector:?}"
+                );
+            }
+        }
     }
 }
